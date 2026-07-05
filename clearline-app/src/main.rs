@@ -383,24 +383,31 @@ impl ClearLineApp {
 
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            section_title(ui, "实时控制", "查看输入电平，并启动或停止降噪管线");
+            section_title(ui, "实时状态", "顶部主控可随时启动或停止降噪管线");
             ui.add_space(10.0);
             ios_progress_bar(ui, self.input_level);
-            ui.add_space(14.0);
-            control_buttons(ui, is_running, can_start, |action| match action {
-                ControlAction::Start => self.start_pipeline(),
-                ControlAction::Stop => self.stop_pipeline(),
-            });
-            ui.add_space(10.0);
+            ui.add_space(8.0);
             ui.label(
-                RichText::new(self.status_message.as_str())
-                    .size(14.0)
-                    .color(ios_secondary_text()),
+                RichText::new(top_control_hint(
+                    is_running,
+                    can_start,
+                    self.status_message.as_str(),
+                ))
+                .size(14.0)
+                .color(ios_secondary_text()),
             );
         });
     }
 
-    fn header(&self, ui: &mut egui::Ui) {
+    fn header(&mut self, ui: &mut egui::Ui) {
+        let is_running = self.pipeline.state().is_running();
+        let can_start = can_start_pipeline(
+            self.pipeline.state(),
+            self.selected_device_id.is_some(),
+            self.selected_output_device_id.is_some(),
+        );
+        let state = self.pipeline.state().clone();
+
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
@@ -415,10 +422,21 @@ impl ClearLineApp {
                         .size(14.0)
                         .color(ios_secondary_text()),
                 );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(build_info_label(BuildInfo::current()))
+                        .size(12.0)
+                        .color(ios_secondary_text()),
+                );
             });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                state_badge(ui, self.pipeline.state());
+                state_badge(ui, &state);
+                ui.add_space(10.0);
+                top_control_switch(ui, is_running, can_start, |action| match action {
+                    ControlAction::Start => self.start_pipeline(),
+                    ControlAction::Stop => self.stop_pipeline(),
+                });
             });
         });
     }
@@ -620,6 +638,8 @@ impl ClearLineApp {
             ui.add_space(6.0);
             info_row(ui, "抗风噪", wind_reduction_runtime_label(runtime_info));
             ui.add_space(6.0);
+            info_row(ui, "版本", build_info_label(BuildInfo::current()));
+            ui.add_space(6.0);
             info_row(ui, "输入格式", input_format_label(runtime_info));
             ui.add_space(6.0);
             info_row(ui, "输出格式", output_format_label(runtime_info));
@@ -777,52 +797,58 @@ enum ControlAction {
     Stop,
 }
 
-fn control_buttons(
+fn top_control_switch(
     ui: &mut egui::Ui,
     is_running: bool,
     can_start: bool,
     mut on_action: impl FnMut(ControlAction),
 ) {
-    ui.horizontal(|ui| {
-        let start_button = egui::Button::new(
-            RichText::new(if is_running {
-                "运行中"
-            } else {
-                "开始降噪"
-            })
+    let enabled = is_running || can_start;
+    let action = if is_running {
+        ControlAction::Stop
+    } else {
+        ControlAction::Start
+    };
+    let (fill, text_color) = if is_running {
+        (ios_red(), Color32::WHITE)
+    } else if can_start {
+        (ios_blue(), Color32::WHITE)
+    } else {
+        (Color32::from_rgb(229, 229, 234), ios_secondary_text())
+    };
+
+    let switch_button = egui::Button::new(
+        RichText::new(top_control_label(is_running))
             .size(16.0)
             .strong()
-            .color(Color32::WHITE),
-        )
-        .fill(if can_start || is_running {
-            ios_blue()
-        } else {
-            Color32::from_rgb(174, 174, 178)
-        })
-        .stroke(Stroke::NONE)
-        .corner_radius(18)
-        .min_size(Vec2::new(180.0, 42.0));
+            .color(text_color),
+    )
+    .fill(fill)
+    .stroke(Stroke::NONE)
+    .corner_radius(22)
+    .min_size(Vec2::new(168.0, 44.0));
 
-        if ui.add_enabled(can_start, start_button).clicked() {
-            on_action(ControlAction::Start);
-        }
+    if ui.add_enabled(enabled, switch_button).clicked() {
+        on_action(action);
+    }
+}
 
-        let stop_button = egui::Button::new(RichText::new("停止").size(16.0).strong().color(
-            if is_running {
-                ios_red()
-            } else {
-                ios_secondary_text()
-            },
-        ))
-        .fill(Color32::WHITE)
-        .stroke(Stroke::new(1.0, ios_separator()))
-        .corner_radius(18)
-        .min_size(Vec2::new(120.0, 42.0));
+fn top_control_label(is_running: bool) -> &'static str {
+    if is_running {
+        "停止降噪"
+    } else {
+        "开始降噪"
+    }
+}
 
-        if ui.add_enabled(is_running, stop_button).clicked() {
-            on_action(ControlAction::Stop);
-        }
-    });
+fn top_control_hint(is_running: bool, can_start: bool, status_message: &str) -> String {
+    if is_running {
+        format!("顶部主控可直接停止 · {status_message}")
+    } else if can_start {
+        format!("顶部主控可直接开始 · {status_message}")
+    } else {
+        format!("请先选择输入和输出设备 · {status_message}")
+    }
 }
 
 fn can_start_pipeline(
@@ -852,6 +878,56 @@ fn buffer_health_label(underrun_sample_count: u64, dropped_sample_count: u64) ->
         (false, true) => "曾发生溢出",
         (false, false) => "稳定",
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct BuildInfo {
+    version: &'static str,
+    profile: &'static str,
+    commit: &'static str,
+}
+
+impl BuildInfo {
+    fn current() -> Self {
+        Self::new(
+            env!("CARGO_PKG_VERSION"),
+            build_profile(),
+            option_env!("CLEARLINE_GIT_COMMIT").unwrap_or("unknown"),
+        )
+    }
+
+    fn new(version: &'static str, profile: &'static str, commit: &'static str) -> Self {
+        Self {
+            version,
+            profile,
+            commit,
+        }
+    }
+
+    fn normalized_commit(self) -> &'static str {
+        if self.commit.trim().is_empty() {
+            "unknown"
+        } else {
+            self.commit
+        }
+    }
+}
+
+fn build_profile() -> &'static str {
+    if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    }
+}
+
+fn build_info_label(info: BuildInfo) -> String {
+    format!(
+        "v{} · {} · {}",
+        info.version,
+        info.profile,
+        info.normalized_commit()
+    )
 }
 
 fn wind_reduction_config_label(enabled: bool) -> &'static str {
@@ -1120,5 +1196,33 @@ mod tests {
         assert_eq!(wind_reduction_config_label(true), "抗风噪增强：开启");
         assert_eq!(wind_reduction_config_label(false), "抗风噪增强：关闭");
         assert_eq!(wind_reduction_runtime_label(None), "未连接音频流");
+    }
+
+    #[test]
+    fn top_control_labels_are_chinese_and_tab_independent() {
+        assert_eq!(top_control_label(false), "开始降噪");
+        assert_eq!(top_control_label(true), "停止降噪");
+        assert_eq!(
+            top_control_hint(false, true, "已找到设备"),
+            "顶部主控可直接开始 · 已找到设备"
+        );
+        assert_eq!(
+            top_control_hint(true, false, "运行中"),
+            "顶部主控可直接停止 · 运行中"
+        );
+    }
+
+    #[test]
+    fn build_info_label_contains_version_profile_and_commit() {
+        let info = BuildInfo::new("0.1.0", "release", "d527159");
+
+        assert_eq!(build_info_label(info), "v0.1.0 · release · d527159");
+    }
+
+    #[test]
+    fn build_info_uses_unknown_commit_when_git_metadata_is_missing() {
+        let info = BuildInfo::new("0.1.0", "debug", "");
+
+        assert_eq!(build_info_label(info), "v0.1.0 · debug · unknown");
     }
 }
