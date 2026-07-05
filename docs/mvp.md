@@ -26,7 +26,7 @@ ClearLine 第一阶段坚持使用现有虚拟音频线 / 虚拟麦克风设备�
 - 记录处理延迟和 CPU 占用。
 - 保留 `BypassSuppressor` 作为回归测试和问题定位路径。
 
-当前仓库已让 `LowLatencySuppressor` 进入固定帧处理路径：按约 10ms 的帧大小累积样本，凑满一帧后再处理并输出，首帧凑满前会输出短暂静音。`rnnoise` feature 下已初步接入 `nnnoiseless`，当输入格式是 `48kHz / mono / 480 samples` 时使用真实 RNNoise 派生后端；如果格式不兼容，则继续回退到直通占位，避免再次出现错误格式导致的失真。状态页会显示实际后端、RNNoise 是否启用、输入/输出格式和固定帧大小。
+当前仓库已让 `LowLatencySuppressor` 进入固定帧处理路径：按约 10ms 的帧大小累积样本，凑满一帧后再处理并输出，首帧凑满前会输出短暂静音。`rnnoise` feature 下已初步接入 `nnnoiseless`，当输入采样率是 `48kHz` 时使用真实 RNNoise 派生后端；多声道输入会先 downmix 到 mono 送入 RNNoise，再 upmix 回原声道数。因此 `48kHz / 2ch` 会显示 960 samples 的外部帧大小，但仍应启用 RNNoise。非 48kHz 格式继续回退到直通占位，避免再次出现错误格式导致的失真。状态页会显示实际后端、RNNoise 是否启用、输入/输出格式和固定帧大小。
 
 针对 RNNoise 难以处理的强风噪和喷麦场景，当前仓库已增加可选 `抗风噪增强` 前处理。该前处理在降噪器之前运行，先高通滤波，再做低频冲击限幅和 soft limiter。它默认关闭，用户可在设备页开启；开启后状态页会显示抗风噪状态。
 

@@ -235,7 +235,7 @@ impl LowLatencyBackend {
     fn new(format: AudioFrameFormat, frame_size_samples: usize) -> Self {
         #[cfg(feature = "rnnoise")]
         if NnnoiselessBackend::supports(format, frame_size_samples) {
-            return Self::Nnnoiseless(NnnoiselessBackend::new());
+            return Self::Nnnoiseless(NnnoiselessBackend::new(format.channels()));
         }
         #[cfg(not(feature = "rnnoise"))]
         let _ = (format, frame_size_samples);
@@ -289,6 +289,7 @@ impl fmt::Debug for LowLatencyBackend {
 #[derive(Clone)]
 struct NnnoiselessBackend {
     state: Box<nnnoiseless::DenoiseState<'static>>,
+    channels: usize,
     scaled_input: Vec<f32>,
     scaled_output: Vec<f32>,
     discarded_warmup_frame: bool,
@@ -297,13 +298,13 @@ struct NnnoiselessBackend {
 #[cfg(feature = "rnnoise")]
 impl NnnoiselessBackend {
     const INPUT_SAMPLE_RATE_HZ: u32 = 48_000;
-    const INPUT_CHANNELS: u16 = 1;
     const FLOAT_TO_I16_SCALE: f32 = 32_768.0;
     const I16_TO_FLOAT_SCALE: f32 = 1.0 / Self::FLOAT_TO_I16_SCALE;
 
-    fn new() -> Self {
+    fn new(channels: u16) -> Self {
         Self {
             state: nnnoiseless::DenoiseState::new(),
+            channels: usize::from(channels.max(1)),
             scaled_input: vec![0.0; nnnoiseless::DenoiseState::FRAME_SIZE],
             scaled_output: vec![0.0; nnnoiseless::DenoiseState::FRAME_SIZE],
             discarded_warmup_frame: false,
@@ -311,9 +312,9 @@ impl NnnoiselessBackend {
     }
 
     fn supports(format: AudioFrameFormat, frame_size_samples: usize) -> bool {
+        let channels = usize::from(format.channels().max(1));
         format.sample_rate_hz() == Self::INPUT_SAMPLE_RATE_HZ
-            && format.channels() == Self::INPUT_CHANNELS
-            && frame_size_samples == nnnoiseless::DenoiseState::FRAME_SIZE
+            && frame_size_samples == nnnoiseless::DenoiseState::FRAME_SIZE * channels
     }
 
     fn process_frame(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
@@ -323,15 +324,21 @@ impl NnnoiselessBackend {
                 output: output.len(),
             });
         }
-        if input.len() != nnnoiseless::DenoiseState::FRAME_SIZE {
+        let expected_frame_samples = nnnoiseless::DenoiseState::FRAME_SIZE * self.channels;
+        if input.len() != expected_frame_samples {
             return Err(ClearLineError::BufferSizeMismatch {
                 input: input.len(),
-                output: nnnoiseless::DenoiseState::FRAME_SIZE,
+                output: expected_frame_samples,
             });
         }
 
-        for (scaled, sample) in self.scaled_input.iter_mut().zip(input.iter().copied()) {
-            *scaled = sample.clamp(-1.0, 1.0) * Self::FLOAT_TO_I16_SCALE;
+        for (scaled, frame) in self
+            .scaled_input
+            .iter_mut()
+            .zip(input.chunks_exact(self.channels))
+        {
+            let mono = frame.iter().copied().sum::<f32>() / self.channels as f32;
+            *scaled = mono.clamp(-1.0, 1.0) * Self::FLOAT_TO_I16_SCALE;
         }
 
         self.state
@@ -343,15 +350,19 @@ impl NnnoiselessBackend {
             return Ok(());
         }
 
-        for (sample, processed) in output.iter_mut().zip(self.scaled_output.iter().copied()) {
-            *sample = (processed * Self::I16_TO_FLOAT_SCALE).clamp(-1.0, 1.0);
+        for (frame, processed) in output
+            .chunks_exact_mut(self.channels)
+            .zip(self.scaled_output.iter().copied())
+        {
+            let sample = (processed * Self::I16_TO_FLOAT_SCALE).clamp(-1.0, 1.0);
+            frame.fill(sample);
         }
 
         Ok(())
     }
 
     fn reset(&mut self) {
-        *self = Self::new();
+        *self = Self::new(self.channels as u16);
     }
 }
 
@@ -361,6 +372,7 @@ impl fmt::Debug for NnnoiselessBackend {
         formatter
             .debug_struct("NnnoiselessBackend")
             .field("frame_size_samples", &nnnoiseless::DenoiseState::FRAME_SIZE)
+            .field("channels", &self.channels)
             .field("discarded_warmup_frame", &self.discarded_warmup_frame)
             .finish()
     }
@@ -558,11 +570,33 @@ mod tests {
 
     #[cfg(feature = "rnnoise")]
     #[test]
-    fn rnnoise_backend_falls_back_when_format_is_not_native() {
+    fn rnnoise_backend_is_selected_for_48k_stereo_by_downmixing_to_mono() {
         let suppressor = LowLatencySuppressor::new(AudioFrameFormat::new(48_000, 2));
 
         assert_eq!(suppressor.frame_size_samples(), 960);
+        assert_eq!(suppressor.backend_name(), "nnnoiseless-rnnoise");
+        assert!(suppressor.runtime_info().is_real_noise_suppression());
+    }
+
+    #[cfg(feature = "rnnoise")]
+    #[test]
+    fn rnnoise_backend_falls_back_when_sample_rate_is_not_native() {
+        let suppressor = LowLatencySuppressor::new(AudioFrameFormat::new(44_100, 2));
+
+        assert_eq!(suppressor.frame_size_samples(), 882);
         assert_eq!(suppressor.backend_name(), "bypass-placeholder");
+    }
+
+    #[cfg(feature = "rnnoise")]
+    #[test]
+    fn rnnoise_stereo_backend_accepts_10ms_interleaved_frames() {
+        let mut suppressor = LowLatencySuppressor::new(AudioFrameFormat::new(48_000, 2));
+        let input = [0.0; 960];
+        let mut output = [1.0; 960];
+
+        suppressor.process(&input, &mut output).unwrap();
+
+        assert!(output.iter().all(|sample| *sample == 0.0));
     }
 
     #[cfg(feature = "rnnoise")]
