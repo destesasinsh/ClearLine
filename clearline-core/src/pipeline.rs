@@ -9,9 +9,10 @@ use crate::device::DeviceId;
 #[cfg(windows)]
 use crate::preprocess::{WindNoiseConfig, WindNoiseReducer};
 #[cfg(windows)]
-use crate::suppressor::create_suppressor;
+use crate::suppressor::create_suppressor_with_deepfilternet_bundle;
 use crate::suppressor::{
-    AudioFrameFormat, SuppressionStrength, SuppressorMode, SuppressorRuntimeInfo,
+    AudioFrameFormat, DeepFilterNetModelBundle, SuppressionStrength, SuppressorMode,
+    SuppressorRuntimeInfo,
 };
 use crate::{ClearLineError, ClearLineResult};
 
@@ -391,6 +392,7 @@ pub struct AudioPipelineConfig {
     suppressor_mode: SuppressorMode,
     suppression_strength: SuppressionStrength,
     wind_noise_reduction_enabled: bool,
+    deepfilternet_model_bundle: Option<DeepFilterNetModelBundle>,
 }
 
 impl AudioPipelineConfig {
@@ -405,6 +407,7 @@ impl AudioPipelineConfig {
             suppressor_mode,
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
+            deepfilternet_model_bundle: None,
         }
     }
 
@@ -436,6 +439,15 @@ impl AudioPipelineConfig {
 
     pub fn wind_noise_reduction_enabled(&self) -> bool {
         self.wind_noise_reduction_enabled
+    }
+
+    pub fn with_deepfilternet_model_bundle(mut self, bundle: DeepFilterNetModelBundle) -> Self {
+        self.deepfilternet_model_bundle = Some(bundle);
+        self
+    }
+
+    pub fn deepfilternet_model_bundle(&self) -> Option<&DeepFilterNetModelBundle> {
+        self.deepfilternet_model_bundle.as_ref()
     }
 }
 
@@ -598,13 +610,14 @@ impl AudioPipeline {
             startup_prebuffer_samples(&output_stream_config),
         );
         let meter = self.level_meter.clone();
-        let suppressor = create_suppressor(
+        let suppressor = create_suppressor_with_deepfilternet_bundle(
             config.suppressor_mode(),
             AudioFrameFormat::new(
                 input_stream_format.sample_rate_hz,
                 input_stream_format.channels,
             ),
             config.suppression_strength(),
+            config.deepfilternet_model_bundle().cloned(),
         );
         let runtime_info = PipelineRuntimeInfo::new(
             AudioFrameFormat::new(
@@ -980,8 +993,10 @@ mod tests {
     use super::*;
     use crate::device::DeviceId;
     use crate::suppressor::{
-        AudioFrameFormat, SuppressionStrength, SuppressorMode, SuppressorRuntimeInfo,
+        AudioFrameFormat, DeepFilterNetModelBundle, SuppressionStrength, SuppressorMode,
+        SuppressorRuntimeInfo,
     };
+    use std::fs;
 
     #[test]
     fn pipeline_starts_and_stops_with_selected_config() {
@@ -1228,6 +1243,41 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_config_can_store_deepfilternet_model_bundle() {
+        let model_dir = unique_temp_model_dir("pipeline-deepfilter-config");
+        fs::write(model_dir.join(DeepFilterNetModelBundle::ENCODER_FILE), []).unwrap();
+        fs::write(
+            model_dir.join(DeepFilterNetModelBundle::ERB_DECODER_FILE),
+            [],
+        )
+        .unwrap();
+        fs::write(
+            model_dir.join(DeepFilterNetModelBundle::DF_DECODER_FILE),
+            [],
+        )
+        .unwrap();
+        let bundle = DeepFilterNetModelBundle::from_dir(&model_dir).unwrap();
+
+        let config = AudioPipelineConfig::new(
+            DeviceId::new("mic-1"),
+            DeviceId::new("out-1"),
+            SuppressorMode::HighQuality,
+        );
+
+        assert_eq!(config.deepfilternet_model_bundle(), None);
+
+        let config = config.with_deepfilternet_model_bundle(bundle);
+
+        assert_eq!(
+            config
+                .deepfilternet_model_bundle()
+                .map(DeepFilterNetModelBundle::root_dir),
+            Some(model_dir.as_path())
+        );
+        let _ = fs::remove_dir_all(&model_dir);
+    }
+
+    #[test]
     fn passthrough_output_format_uses_input_sample_rate() {
         let input = AudioStreamFormat::new(44_100, 1);
         let output_default = AudioStreamFormat::new(48_000, 2);
@@ -1294,5 +1344,19 @@ mod tests {
 
         scratch.resize(64);
         assert_eq!(scratch.capacity(), capacity);
+    }
+
+    fn unique_temp_model_dir(prefix: &str) -> std::path::PathBuf {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!(
+            "clearline-{prefix}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }

@@ -237,14 +237,24 @@ impl ClearLineApp {
 
         let mode = self.suppressor_mode.value();
         let output_label = self.selected_output_device_label();
-        let config = AudioPipelineConfig::new(device_id, output_device_id, mode)
+        let mut config = AudioPipelineConfig::new(device_id, output_device_id, mode)
             .with_suppression_strength(self.suppression_strength)
             .with_wind_noise_reduction(self.wind_noise_reduction_enabled);
+        if mode == SuppressorMode::HighQuality {
+            if let Some(bundle) = deepfilter_model_bundle_for_pipeline(&self.deepfilter_model_dir) {
+                config = config.with_deepfilternet_model_bundle(bundle);
+            }
+        }
+        let uses_deepfilter_experimental = config.deepfilternet_model_bundle().is_some();
+        let selected_mode_label = if uses_deepfilter_experimental {
+            "高质量降噪（DeepFilterNet 实验后端）".to_owned()
+        } else {
+            mode_label(mode).to_owned()
+        };
         match self.pipeline.start(config) {
             Ok(()) => {
                 self.input_level = self.pipeline.input_level();
-                self.status_message =
-                    format!("正在使用{}模式输出到 {}", mode_label(mode), output_label);
+                self.status_message = format!("正在使用{selected_mode_label}输出到 {output_label}");
             }
             Err(error) => {
                 self.input_level = 0.0;
@@ -1078,6 +1088,15 @@ fn deepfilter_model_status_label(path: &str) -> String {
     }
 }
 
+fn deepfilter_model_bundle_for_pipeline(path: &str) -> Option<DeepFilterNetModelBundle> {
+    let path = path.trim();
+    if path.is_empty() {
+        return None;
+    }
+
+    DeepFilterNetModelBundle::from_dir(path).ok()
+}
+
 fn model_asset_filename(path: &str) -> String {
     Path::new(path)
         .file_name()
@@ -1122,6 +1141,10 @@ fn noise_suppression_status_label(runtime_info: Option<&PipelineRuntimeInfo>) ->
     };
 
     let suppressor = info.suppressor();
+    if suppressor.backend_name() == "deepfilternet-onnx-experimental" {
+        return "DeepFilterNet 实验后端已选择（当前使用高质量兜底）".to_owned();
+    }
+
     if suppressor.is_real_noise_suppression() {
         return match suppressor.backend_name() {
             "nnnoiseless-rnnoise" => "RNNoise 已启用".to_owned(),
@@ -1552,6 +1575,53 @@ mod tests {
         assert_eq!(
             deepfilter_model_status_label(model_dir.to_str().unwrap()),
             "缺少模型文件：df_dec.onnx"
+        );
+    }
+
+    #[test]
+    fn deepfilter_model_bundle_for_pipeline_only_returns_valid_bundle() {
+        let model_dir = unique_temp_model_dir("app-deepfilter-pipeline-bundle");
+        std::fs::write(model_dir.join("enc.onnx"), []).unwrap();
+        std::fs::write(model_dir.join("erb_dec.onnx"), []).unwrap();
+        std::fs::write(model_dir.join("df_dec.onnx"), []).unwrap();
+
+        let bundle = deepfilter_model_bundle_for_pipeline(model_dir.to_str().unwrap()).unwrap();
+
+        assert_eq!(bundle.root_dir(), model_dir.as_path());
+        assert_eq!(deepfilter_model_bundle_for_pipeline(""), None);
+        assert_eq!(
+            deepfilter_model_bundle_for_pipeline(model_dir.join("missing").to_str().unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn experimental_deepfilternet_status_explains_adaptive_fallback() {
+        let info = PipelineRuntimeInfo::new(
+            clearline_core::AudioFrameFormat::new(48_000, 1),
+            clearline_core::AudioFrameFormat::new(48_000, 2),
+            clearline_core::SuppressorRuntimeInfo::new(
+                SuppressorMode::HighQuality,
+                "deepfilternet-onnx-experimental",
+                960,
+                false,
+            )
+            .with_strength(clearline_core::SuppressionStrength::Balanced),
+        );
+
+        assert_eq!(
+            noise_suppression_status_label(Some(&info)),
+            "DeepFilterNet 实验后端已选择（当前使用高质量兜底）"
+        );
+    }
+
+    #[test]
+    fn app_default_features_enable_deepfilternet_experimental_backend() {
+        let manifest = include_str!("../Cargo.toml");
+
+        assert!(
+            manifest.contains("default = [\"deepfilternet\"]"),
+            "默认 exe 应包含 DeepFilterNet 实验后端，避免 UI 配置后仍只能使用 adaptive 后端"
         );
     }
 

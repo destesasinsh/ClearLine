@@ -15,9 +15,9 @@ pub use pipeline::{
 };
 pub use preprocess::{WindNoiseConfig, WindNoiseReducer};
 pub use suppressor::{
-    create_suppressor, AudioFrameFormat, BypassSuppressor, DeepFilterNetModelBundle,
-    HighQualitySuppressor, LowLatencySuppressor, NoiseSuppressor, SuppressionStrength,
-    SuppressorMode, SuppressorRuntimeInfo,
+    create_suppressor, create_suppressor_with_deepfilternet_bundle, AudioFrameFormat,
+    BypassSuppressor, DeepFilterNetModelBundle, HighQualitySuppressor, LowLatencySuppressor,
+    NoiseSuppressor, SuppressionStrength, SuppressorMode, SuppressorRuntimeInfo,
 };
 
 use thiserror::Error;

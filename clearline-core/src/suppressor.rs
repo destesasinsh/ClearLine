@@ -847,12 +847,34 @@ pub fn create_suppressor(
     format: AudioFrameFormat,
     strength: SuppressionStrength,
 ) -> Box<dyn NoiseSuppressor> {
+    create_suppressor_with_deepfilternet_bundle(mode, format, strength, None)
+}
+
+pub fn create_suppressor_with_deepfilternet_bundle(
+    mode: SuppressorMode,
+    format: AudioFrameFormat,
+    strength: SuppressionStrength,
+    deepfilternet_model_bundle: Option<DeepFilterNetModelBundle>,
+) -> Box<dyn NoiseSuppressor> {
     match mode {
         SuppressorMode::Bypass => Box::new(BypassSuppressor::new(format)),
         SuppressorMode::LowLatency => {
             Box::new(LowLatencySuppressor::new_with_strength(format, strength))
         }
         SuppressorMode::HighQuality => {
+            #[cfg(feature = "deepfilternet")]
+            {
+                if let Some(model_bundle) = deepfilternet_model_bundle {
+                    return Box::new(HighQualitySuppressor::new_with_deepfilternet_bundle(
+                        format,
+                        strength,
+                        model_bundle,
+                    ));
+                }
+            }
+            #[cfg(not(feature = "deepfilternet"))]
+            let _ = deepfilternet_model_bundle;
+
             Box::new(HighQualitySuppressor::new_with_strength(format, strength))
         }
     }
@@ -1005,6 +1027,42 @@ mod tests {
             suppressor.runtime_info().strength(),
             Some(SuppressionStrength::Strong)
         );
+    }
+
+    #[cfg(feature = "deepfilternet")]
+    #[test]
+    fn create_suppressor_uses_deepfilternet_bundle_for_high_quality() {
+        let model_dir = unique_temp_model_dir("create-deepfilternet-backend");
+        fs::create_dir_all(&model_dir).unwrap();
+        fs::write(model_dir.join(DeepFilterNetModelBundle::ENCODER_FILE), []).unwrap();
+        fs::write(
+            model_dir.join(DeepFilterNetModelBundle::ERB_DECODER_FILE),
+            [],
+        )
+        .unwrap();
+        fs::write(
+            model_dir.join(DeepFilterNetModelBundle::DF_DECODER_FILE),
+            [],
+        )
+        .unwrap();
+        let bundle = DeepFilterNetModelBundle::from_dir(&model_dir).unwrap();
+
+        let suppressor = create_suppressor_with_deepfilternet_bundle(
+            SuppressorMode::HighQuality,
+            AudioFrameFormat::new(48_000, 1),
+            SuppressionStrength::Gentle,
+            Some(bundle),
+        );
+
+        assert_eq!(
+            suppressor.runtime_info().backend_name(),
+            "deepfilternet-onnx-experimental"
+        );
+        assert_eq!(
+            suppressor.runtime_info().strength(),
+            Some(SuppressionStrength::Gentle)
+        );
+        let _ = fs::remove_dir_all(&model_dir);
     }
 
     #[test]

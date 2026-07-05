@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
-default = []
+default = ["deepfilternet"]
 deepfilternet = ["clearline-core/deepfilternet"]
 
 [dependencies]
