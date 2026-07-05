@@ -7,10 +7,11 @@ license.workspace = true
 
 [features]
 default = []
-rnnoise = []
+rnnoise = ["dep:nnnoiseless"]
 deepfilternet = []
 
 [dependencies]
+nnnoiseless = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]

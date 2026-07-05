@@ -12,4 +12,5 @@ repository = ""
 anyhow = "1.0.103"
 cpal = "0.18.1"
 eframe = { version = "0.35.0", default-features = false }
+nnnoiseless = { version = "0.5.2", default-features = false }
 thiserror = "2.0.18"
