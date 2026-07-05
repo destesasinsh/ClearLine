@@ -86,6 +86,14 @@ impl SuppressorModeSelection {
     }
 }
 
+fn user_selectable_suppressor_modes() -> [SuppressorMode; 2] {
+    [SuppressorMode::LowLatency, SuppressorMode::HighQuality]
+}
+
+fn default_suppressor_mode() -> SuppressorMode {
+    SuppressorMode::LowLatency
+}
+
 impl ClearLineApp {
     fn new() -> Self {
         let mut app = Self {
@@ -94,7 +102,7 @@ impl ClearLineApp {
             output_devices: Vec::new(),
             selected_device_id: None,
             selected_output_device_id: None,
-            suppressor_mode: SuppressorModeSelection(SuppressorMode::Bypass),
+            suppressor_mode: SuppressorModeSelection(default_suppressor_mode()),
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
             selected_tab: default_app_tab(),
@@ -428,7 +436,7 @@ impl ClearLineApp {
             section_title(
                 ui,
                 "输出设备",
-                "选择现有虚拟音频线或播放设备；直通输出会自动适配声道",
+                "选择现有虚拟音频线或播放设备；处理后输出会自动适配声道",
             );
             ui.add_space(8.0);
 
@@ -469,7 +477,7 @@ impl ClearLineApp {
             ui.add_space(10.0);
 
             ui.horizontal(|ui| {
-                for mode in SuppressorMode::ALL {
+                for mode in user_selectable_suppressor_modes() {
                     let selected = self.suppressor_mode.value() == mode;
                     let button = egui::Button::new(
                         RichText::new(mode_label(mode))
@@ -1013,9 +1021,9 @@ fn noise_suppression_status_label(runtime_info: Option<&PipelineRuntimeInfo>) ->
     }
 
     match suppressor.mode() {
-        SuppressorMode::Bypass => "直通测试".to_owned(),
-        SuppressorMode::LowLatency => "格式不兼容，已回退直通".to_owned(),
-        SuppressorMode::HighQuality => "高质量占位，当前直通".to_owned(),
+        SuppressorMode::Bypass => "未启用降噪".to_owned(),
+        SuppressorMode::LowLatency => "格式不兼容，未启用低延迟降噪".to_owned(),
+        SuppressorMode::HighQuality => "高质量后端不可用，未启用降噪".to_owned(),
     }
 }
 
@@ -1089,7 +1097,7 @@ fn output_device_label(device: &AudioOutputDevice) -> String {
 
 fn mode_label(mode: SuppressorMode) -> &'static str {
     match mode {
-        SuppressorMode::Bypass => "直通测试",
+        SuppressorMode::Bypass => "无降噪",
         SuppressorMode::LowLatency => "低延迟降噪",
         SuppressorMode::HighQuality => "高质量降噪",
     }
@@ -1177,9 +1185,22 @@ mod tests {
 
     #[test]
     fn localized_mode_labels_are_chinese() {
-        assert_eq!(mode_label(SuppressorMode::Bypass), "直通测试");
+        assert_eq!(mode_label(SuppressorMode::Bypass), "无降噪");
         assert_eq!(mode_label(SuppressorMode::LowLatency), "低延迟降噪");
         assert_eq!(mode_label(SuppressorMode::HighQuality), "高质量降噪");
+    }
+
+    #[test]
+    fn user_selectable_modes_hide_bypass() {
+        assert_eq!(
+            user_selectable_suppressor_modes(),
+            [SuppressorMode::LowLatency, SuppressorMode::HighQuality]
+        );
+    }
+
+    #[test]
+    fn default_suppressor_mode_is_low_latency() {
+        assert_eq!(default_suppressor_mode(), SuppressorMode::LowLatency);
     }
 
     #[test]
@@ -1294,6 +1315,27 @@ mod tests {
         );
         assert_eq!(frame_size_label(Some(&info)), "480 samples");
         assert_eq!(noise_suppression_status_label(None), "未连接音频流");
+    }
+
+    #[test]
+    fn fallback_status_labels_do_not_show_passthrough_word() {
+        for mode in [
+            SuppressorMode::Bypass,
+            SuppressorMode::LowLatency,
+            SuppressorMode::HighQuality,
+        ] {
+            let info = PipelineRuntimeInfo::new(
+                clearline_core::AudioFrameFormat::new(44_100, 1),
+                clearline_core::AudioFrameFormat::new(44_100, 2),
+                clearline_core::SuppressorRuntimeInfo::new(mode, "bypass-placeholder", 0, false),
+            );
+            let label = noise_suppression_status_label(Some(&info));
+
+            assert!(
+                !label.contains("直通"),
+                "fallback label should not expose passthrough wording: {label}"
+            );
+        }
     }
 
     #[test]

@@ -18,11 +18,12 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 - 音频回调会复用临时缓冲，减少实时路径中的堆分配和延迟抖动。
 - `FrameChunker` 可以把连续音频样本切成固定大小帧，并保留不足一帧的尾部样本，为 RNNoise / DeepFilterNet 接入做准备。
 - `LowLatencySuppressor` 已走固定帧处理路径：当前按约 10ms 帧切片，首帧凑满前输出短暂静音。
-- `rnnoise` feature 下已初步接入 `nnnoiseless`，在 `48kHz` 输入下启用真实低延迟降噪；多声道输入会先 downmix 到 mono 送入 RNNoise，再 upmix 回原声道数。`柔和 / 标准 / 强力` 三档强度已同步作用于 RNNoise：柔和会混入少量原始人声降低电子感，标准保持当前模型输出，强力会对低 VAD 非语音帧做额外轻度压制。非 48kHz 格式暂时自动回退到直通占位，避免错误格式导致失真。
+- `rnnoise` feature 下已初步接入 `nnnoiseless`，在 `48kHz` 输入下启用真实低延迟降噪；多声道输入会先 downmix 到 mono 送入 RNNoise，再 upmix 回原声道数。`柔和 / 标准 / 强力` 三档强度已同步作用于 RNNoise：柔和会混入少量原始人声降低电子感，标准保持当前模型输出，强力会对低 VAD 非语音帧做额外轻度压制。非 48kHz 格式暂时自动使用无降噪安全回退，避免错误格式导致失真。
 - `HighQualitySuppressor` 已接入本地 `adaptive-quality-v1` 高质量模式：按约 20ms 固定帧估计噪声底并平滑增益，复用同一套 `柔和 / 标准 / 强力` 降噪强度，优先降低稳定底噪，同时尽量保留明显语音。DeepFilterNet 真实模型推理仍作为后续后端替换目标。
 - 可选 `抗风噪增强` 前处理：高通滤波、低频冲击限幅和 soft limiter，用于强风噪、喷麦等场景。
 - 显示实时输入电平、实际处理后端、降噪强度、抗风噪状态、输入/输出格式、固定帧大小、缓冲水位、估算缓冲延迟、算法帧延迟、欠载样本和溢出丢弃样本。
 - 顶部常驻开启/关闭开关，主界面只保留“设备 / 状态”两个 tab；默认进入设备页。
+- 用户可选降噪模式只保留“低延迟降噪 / 高质量降噪”，默认使用低延迟降噪；无降噪直通仅作为内部测试和格式不兼容时的安全回退，不再作为 UI 模式入口。
 - UI 会显示版本号、debug/release 构建类型和 Git commit，方便区分测试 exe。
 - 非 Windows 主机只保证开发期可编译；设备枚举返回空列表。
 
@@ -129,8 +130,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-authenticode
 - `FrameChunker`：把连续音频流切成固定大小帧。
 - `WindNoiseReducer`：可选抗风噪前处理，高通滤波后再做冲击限幅和 soft limiter。
 - `NoiseSuppressor`：降噪器 trait。
-- `BypassSuppressor`：无降噪直通，用于测试管线。
-- `LowLatencySuppressor`：低延迟模式，已通过 `FrameChunker` 进入固定帧处理路径；`rnnoise` feature 下会在 48kHz 输入启用 `nnnoiseless` 后端，多声道会内部 downmix/upmix，并支持 `柔和 / 标准 / 强力` 三档强度，否则回退直通。
+- `BypassSuppressor`：无降噪直通，仅用于内部测试管线和安全回退，不作为用户可选模式。
+- `LowLatencySuppressor`：低延迟模式，已通过 `FrameChunker` 进入固定帧处理路径；`rnnoise` feature 下会在 48kHz 输入启用 `nnnoiseless` 后端，多声道会内部 downmix/upmix，并支持 `柔和 / 标准 / 强力` 三档强度，否则使用无降噪安全回退。
 - `HighQualitySuppressor`：高质量模式，当前使用本地 `adaptive-quality-v1` 自适应噪声底和增益平滑后端，支持同一套 `柔和 / 标准 / 强力` 三档；后续可替换为 DeepFilterNet 或类似模型方案。
 - `SuppressorRuntimeInfo`：描述当前降噪器后端名称、固定帧大小和是否为真实降噪后端。
 - `PipelineRuntimeInfo`：描述运行中的输入格式、输出格式和降噪器运行时信息。
