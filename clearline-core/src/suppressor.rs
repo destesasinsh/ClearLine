@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, fmt};
+use std::{
+    collections::VecDeque,
+    fmt,
+    path::{Path, PathBuf},
+};
 
 use crate::FrameChunker;
 use crate::{ClearLineError, ClearLineResult};
@@ -92,6 +96,58 @@ pub trait NoiseSuppressor: Send {
     fn process(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()>;
 
     fn reset(&mut self) {}
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeepFilterNetModelBundle {
+    root_dir: PathBuf,
+    encoder_onnx: PathBuf,
+    erb_decoder_onnx: PathBuf,
+    df_decoder_onnx: PathBuf,
+}
+
+impl DeepFilterNetModelBundle {
+    pub const ENCODER_FILE: &'static str = "enc.onnx";
+    pub const ERB_DECODER_FILE: &'static str = "erb_dec.onnx";
+    pub const DF_DECODER_FILE: &'static str = "df_dec.onnx";
+
+    pub fn from_dir(root_dir: impl AsRef<Path>) -> ClearLineResult<Self> {
+        let root_dir = root_dir.as_ref().to_path_buf();
+        let encoder_onnx = root_dir.join(Self::ENCODER_FILE);
+        let erb_decoder_onnx = root_dir.join(Self::ERB_DECODER_FILE);
+        let df_decoder_onnx = root_dir.join(Self::DF_DECODER_FILE);
+
+        for path in [&encoder_onnx, &erb_decoder_onnx, &df_decoder_onnx] {
+            if !path.is_file() {
+                return Err(ClearLineError::ModelAssetMissing {
+                    path: path.display().to_string(),
+                });
+            }
+        }
+
+        Ok(Self {
+            root_dir,
+            encoder_onnx,
+            erb_decoder_onnx,
+            df_decoder_onnx,
+        })
+    }
+
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    pub fn encoder_onnx(&self) -> &Path {
+        &self.encoder_onnx
+    }
+
+    pub fn erb_decoder_onnx(&self) -> &Path {
+        &self.erb_decoder_onnx
+    }
+
+    pub fn df_decoder_onnx(&self) -> &Path {
+        &self.df_decoder_onnx
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -464,7 +520,7 @@ pub struct HighQualitySuppressor {
     format: AudioFrameFormat,
     strength: SuppressionStrength,
     chunker: FrameChunker,
-    backend: AdaptiveHighQualityBackend,
+    backend: HighQualityBackend,
     frame_input: Vec<f32>,
     frame_output: Vec<f32>,
     pending_output: VecDeque<f32>,
@@ -481,7 +537,32 @@ impl HighQualitySuppressor {
             format,
             strength,
             chunker: FrameChunker::new(frame_size_samples),
-            backend: AdaptiveHighQualityBackend::new(format.channels(), strength),
+            backend: HighQualityBackend::Adaptive(AdaptiveHighQualityBackend::new(
+                format.channels(),
+                strength,
+            )),
+            frame_input: vec![0.0; frame_size_samples],
+            frame_output: vec![0.0; frame_size_samples],
+            pending_output: VecDeque::with_capacity(frame_size_samples * 2),
+        }
+    }
+
+    #[cfg(feature = "deepfilternet")]
+    pub fn new_with_deepfilternet_bundle(
+        format: AudioFrameFormat,
+        strength: SuppressionStrength,
+        model_bundle: DeepFilterNetModelBundle,
+    ) -> Self {
+        let frame_size_samples = high_quality_frame_size_samples(format);
+        Self {
+            format,
+            strength,
+            chunker: FrameChunker::new(frame_size_samples),
+            backend: HighQualityBackend::DeepFilterNet(DeepFilterNetExperimentalBackend::new(
+                format.channels(),
+                strength,
+                model_bundle,
+            )),
             frame_input: vec![0.0; frame_size_samples],
             frame_output: vec![0.0; frame_size_samples],
             pending_output: VecDeque::with_capacity(frame_size_samples * 2),
@@ -545,6 +626,85 @@ impl NoiseSuppressor for HighQualitySuppressor {
         self.pending_output.clear();
         self.frame_input.fill(0.0);
         self.frame_output.fill(0.0);
+    }
+}
+
+#[derive(Debug, Clone)]
+enum HighQualityBackend {
+    Adaptive(AdaptiveHighQualityBackend),
+    #[cfg(feature = "deepfilternet")]
+    DeepFilterNet(DeepFilterNetExperimentalBackend),
+}
+
+impl HighQualityBackend {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Adaptive(backend) => backend.name(),
+            #[cfg(feature = "deepfilternet")]
+            Self::DeepFilterNet(backend) => backend.name(),
+        }
+    }
+
+    fn is_real_noise_suppression(&self) -> bool {
+        match self {
+            Self::Adaptive(backend) => backend.is_real_noise_suppression(),
+            #[cfg(feature = "deepfilternet")]
+            Self::DeepFilterNet(backend) => backend.is_real_noise_suppression(),
+        }
+    }
+
+    fn process_frame(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
+        match self {
+            Self::Adaptive(backend) => backend.process_frame(input, output),
+            #[cfg(feature = "deepfilternet")]
+            Self::DeepFilterNet(backend) => backend.process_frame(input, output),
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Adaptive(backend) => backend.reset(),
+            #[cfg(feature = "deepfilternet")]
+            Self::DeepFilterNet(backend) => backend.reset(),
+        }
+    }
+}
+
+#[cfg(feature = "deepfilternet")]
+#[derive(Debug, Clone)]
+struct DeepFilterNetExperimentalBackend {
+    fallback: AdaptiveHighQualityBackend,
+    model_bundle: DeepFilterNetModelBundle,
+}
+
+#[cfg(feature = "deepfilternet")]
+impl DeepFilterNetExperimentalBackend {
+    fn new(
+        channels: u16,
+        strength: SuppressionStrength,
+        model_bundle: DeepFilterNetModelBundle,
+    ) -> Self {
+        Self {
+            fallback: AdaptiveHighQualityBackend::new(channels, strength),
+            model_bundle,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        let _ = &self.model_bundle;
+        "deepfilternet-onnx-experimental"
+    }
+
+    fn is_real_noise_suppression(&self) -> bool {
+        false
+    }
+
+    fn process_frame(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
+        self.fallback.process_frame(input, output)
+    }
+
+    fn reset(&mut self) {
+        self.fallback.reset();
     }
 }
 
@@ -742,6 +902,7 @@ fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::ClearLineError;
+    use std::fs;
 
     #[test]
     fn bypass_suppressor_copies_samples() {
@@ -855,6 +1016,98 @@ mod tests {
         assert_eq!(info.backend_name(), "adaptive-quality-v1");
         assert_eq!(info.frame_size_samples(), 1_920);
         assert!(info.is_real_noise_suppression());
+    }
+
+    #[test]
+    fn deepfilternet_model_bundle_requires_three_onnx_assets() {
+        let model_dir = unique_temp_model_dir("missing-assets");
+        fs::create_dir_all(&model_dir).unwrap();
+        fs::write(model_dir.join(DeepFilterNetModelBundle::ENCODER_FILE), []).unwrap();
+        fs::write(
+            model_dir.join(DeepFilterNetModelBundle::ERB_DECODER_FILE),
+            [],
+        )
+        .unwrap();
+
+        let error = DeepFilterNetModelBundle::from_dir(&model_dir).unwrap_err();
+
+        assert!(matches!(
+            error,
+            ClearLineError::ModelAssetMissing { path } if path.ends_with(DeepFilterNetModelBundle::DF_DECODER_FILE)
+        ));
+        let _ = fs::remove_dir_all(&model_dir);
+    }
+
+    #[test]
+    fn deepfilternet_model_bundle_resolves_asset_paths() {
+        let model_dir = unique_temp_model_dir("complete-assets");
+        fs::create_dir_all(&model_dir).unwrap();
+        fs::write(model_dir.join(DeepFilterNetModelBundle::ENCODER_FILE), []).unwrap();
+        fs::write(
+            model_dir.join(DeepFilterNetModelBundle::ERB_DECODER_FILE),
+            [],
+        )
+        .unwrap();
+        fs::write(
+            model_dir.join(DeepFilterNetModelBundle::DF_DECODER_FILE),
+            [],
+        )
+        .unwrap();
+
+        let bundle = DeepFilterNetModelBundle::from_dir(&model_dir).unwrap();
+
+        assert_eq!(bundle.root_dir(), model_dir.as_path());
+        assert_eq!(
+            bundle.encoder_onnx(),
+            model_dir
+                .join(DeepFilterNetModelBundle::ENCODER_FILE)
+                .as_path()
+        );
+        assert_eq!(
+            bundle.erb_decoder_onnx(),
+            model_dir
+                .join(DeepFilterNetModelBundle::ERB_DECODER_FILE)
+                .as_path()
+        );
+        assert_eq!(
+            bundle.df_decoder_onnx(),
+            model_dir
+                .join(DeepFilterNetModelBundle::DF_DECODER_FILE)
+                .as_path()
+        );
+        let _ = fs::remove_dir_all(&model_dir);
+    }
+
+    #[cfg(feature = "deepfilternet")]
+    #[test]
+    fn high_quality_can_select_deepfilternet_experimental_backend() {
+        let model_dir = unique_temp_model_dir("deepfilternet-backend");
+        fs::create_dir_all(&model_dir).unwrap();
+        fs::write(model_dir.join(DeepFilterNetModelBundle::ENCODER_FILE), []).unwrap();
+        fs::write(
+            model_dir.join(DeepFilterNetModelBundle::ERB_DECODER_FILE),
+            [],
+        )
+        .unwrap();
+        fs::write(
+            model_dir.join(DeepFilterNetModelBundle::DF_DECODER_FILE),
+            [],
+        )
+        .unwrap();
+        let bundle = DeepFilterNetModelBundle::from_dir(&model_dir).unwrap();
+
+        let suppressor = HighQualitySuppressor::new_with_deepfilternet_bundle(
+            AudioFrameFormat::new(48_000, 1),
+            SuppressionStrength::Strong,
+            bundle,
+        );
+        let info = suppressor.runtime_info();
+
+        assert_eq!(info.backend_name(), "deepfilternet-onnx-experimental");
+        assert_eq!(info.frame_size_samples(), 960);
+        assert_eq!(info.strength(), Some(SuppressionStrength::Strong));
+        assert!(!info.is_real_noise_suppression());
+        let _ = fs::remove_dir_all(&model_dir);
     }
 
     #[test]
@@ -1012,5 +1265,18 @@ mod tests {
                 < rnnoise_non_speech_gain_for_strength(SuppressionStrength::Strong, 0.9),
             "strong strength should attenuate low-VAD frames more than likely speech frames"
         );
+    }
+
+    fn unique_temp_model_dir(name: &str) -> std::path::PathBuf {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "clearline-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        path
     }
 }

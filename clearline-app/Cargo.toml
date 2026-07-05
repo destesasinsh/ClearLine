@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+deepfilternet = ["clearline-core/deepfilternet"]
+
 [dependencies]
 anyhow.workspace = true
 clearline-core = { path = "../clearline-core", features = ["rnnoise"] }

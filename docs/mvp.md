@@ -41,7 +41,7 @@ ClearLine 第一阶段坚持使用现有虚拟音频线 / 虚拟麦克风设备�
 
 当前仓库已把 `HighQualitySuppressor` 从早期占位切换为本地 `adaptive-quality-v1` 后端。该后端按约 20ms 固定帧工作，估计稳定噪声底并平滑输出增益，目标是先提供一个能实际降低稳定底噪、且不会引入大依赖或阻塞音频回调的高质量模式基础。UI 提供统一的 `柔和 / 标准 / 强力` 降噪强度；该强度同时作用于 RNNoise 低延迟后端和 `adaptive-quality-v1` 高质量后端。状态页会显示当前后端、当前强度，并把高质量模式标记为真实降噪后端。
 
-DeepFilterNet 仍作为后续高质量后端目标，但不直接在当前音频回调中同步加载/推理。后续需要先设计模型资源、推理线程、跨线程缓冲、延迟预算和失败回退，再把真实模型后端挂到同一个 `HighQualitySuppressor` 抽象后面。
+当前已增加 `DeepFilterNetModelBundle` 和 `deepfilternet-onnx-experimental` feature-gated 实验后端入口，用于验证 DeepFilterNet ONNX 模型资源目录和后端选择。模型目录要求包含 `enc.onnx`、`erb_dec.onnx`、`df_dec.onnx`。该入口当前还不执行 DeepFilterNet 音频推理，仍通过现有高质量路径兜底；下一步需要把真实模型加载、推理线程、跨线程缓冲、延迟预算和失败回退接到同一个 `HighQualitySuppressor` 抽象后面。
 
 44.1kHz 真实设备测试当前先保留为后续兼容性项；当前开发环境没有对应设备，不能在本阶段完成实机验证。
 

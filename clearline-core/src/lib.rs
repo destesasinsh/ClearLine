@@ -15,9 +15,9 @@ pub use pipeline::{
 };
 pub use preprocess::{WindNoiseConfig, WindNoiseReducer};
 pub use suppressor::{
-    create_suppressor, AudioFrameFormat, BypassSuppressor, HighQualitySuppressor,
-    LowLatencySuppressor, NoiseSuppressor, SuppressionStrength, SuppressorMode,
-    SuppressorRuntimeInfo,
+    create_suppressor, AudioFrameFormat, BypassSuppressor, DeepFilterNetModelBundle,
+    HighQualitySuppressor, LowLatencySuppressor, NoiseSuppressor, SuppressionStrength,
+    SuppressorMode, SuppressorRuntimeInfo,
 };
 
 use thiserror::Error;
@@ -43,6 +43,9 @@ pub enum ClearLineError {
 
     #[error("input and output buffers have different lengths: input {input}, output {output}")]
     BufferSizeMismatch { input: usize, output: usize },
+
+    #[error("required model asset is missing: {path}")]
+    ModelAssetMissing { path: String },
 
     #[error("audio pipeline is already running")]
     PipelineAlreadyRunning,
