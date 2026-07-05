@@ -1,6 +1,7 @@
 pub mod device;
 pub mod frame;
 pub mod pipeline;
+pub mod preprocess;
 pub mod suppressor;
 
 pub use device::{
@@ -12,6 +13,7 @@ pub use pipeline::{
     AudioPipeline, AudioPipelineConfig, LevelMeter, PipelineMetrics, PipelineRuntimeInfo,
     PipelineState,
 };
+pub use preprocess::{WindNoiseConfig, WindNoiseReducer};
 pub use suppressor::{
     create_suppressor, AudioFrameFormat, BypassSuppressor, HighQualitySuppressor,
     LowLatencySuppressor, NoiseSuppressor, SuppressorMode, SuppressorRuntimeInfo,

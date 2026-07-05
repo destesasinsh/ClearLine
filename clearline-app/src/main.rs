@@ -55,6 +55,7 @@ struct ClearLineApp {
     selected_device_id: Option<DeviceId>,
     selected_output_device_id: Option<DeviceId>,
     suppressor_mode: SuppressorModeSelection,
+    wind_noise_reduction_enabled: bool,
     selected_tab: AppTab,
     pipeline: AudioPipeline,
     input_level: f32,
@@ -90,6 +91,7 @@ impl ClearLineApp {
             selected_device_id: None,
             selected_output_device_id: None,
             suppressor_mode: SuppressorModeSelection(SuppressorMode::Bypass),
+            wind_noise_reduction_enabled: false,
             selected_tab: AppTab::Overview,
             pipeline: AudioPipeline::new(),
             input_level: 0.0,
@@ -220,7 +222,8 @@ impl ClearLineApp {
 
         let mode = self.suppressor_mode.value();
         let output_label = self.selected_output_device_label();
-        let config = AudioPipelineConfig::new(device_id, output_device_id, mode);
+        let config = AudioPipelineConfig::new(device_id, output_device_id, mode)
+            .with_wind_noise_reduction(self.wind_noise_reduction_enabled);
         match self.pipeline.start(config) {
             Ok(()) => {
                 self.input_level = self.pipeline.input_level();
@@ -360,6 +363,12 @@ impl ClearLineApp {
             ui.add_space(6.0);
             info_row(ui, "模式", mode_label(self.suppressor_mode.value()));
             ui.add_space(6.0);
+            info_row(
+                ui,
+                "抗风噪",
+                wind_reduction_config_value(self.wind_noise_reduction_enabled),
+            );
+            ui.add_space(6.0);
             info_row(ui, "状态", pipeline_state_label(self.pipeline.state()));
         });
     }
@@ -493,7 +502,7 @@ impl ClearLineApp {
     fn mode_card(&mut self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            section_title(ui, "降噪模式", "先保留直通和占位模式，后续接入真实算法");
+            section_title(ui, "降噪模式", "选择算法，并按需要启用抗风噪前处理");
             ui.add_space(10.0);
 
             ui.horizontal(|ui| {
@@ -517,6 +526,39 @@ impl ClearLineApp {
                         self.suppressor_mode = SuppressorModeSelection(mode);
                     }
                 }
+            });
+
+            ui.add_space(12.0);
+            let is_running = self.pipeline.state().is_running();
+            ui.horizontal(|ui| {
+                let selected = self.wind_noise_reduction_enabled;
+                let button = egui::Button::new(
+                    RichText::new(wind_reduction_config_label(selected))
+                        .size(14.0)
+                        .color(if selected { Color32::WHITE } else { ios_text() }),
+                )
+                .fill(if selected {
+                    Color32::from_rgb(52, 199, 89)
+                } else {
+                    ios_control_fill()
+                })
+                .stroke(Stroke::NONE)
+                .corner_radius(18)
+                .min_size(Vec2::new(150.0, 36.0));
+
+                if ui.add_enabled(!is_running, button).clicked() {
+                    self.wind_noise_reduction_enabled = !self.wind_noise_reduction_enabled;
+                }
+
+                ui.label(
+                    RichText::new(if is_running {
+                        "运行中需停止后修改"
+                    } else {
+                        "强风噪、喷麦时可开启"
+                    })
+                    .size(13.0)
+                    .color(ios_secondary_text()),
+                );
             });
         });
     }
@@ -575,6 +617,8 @@ impl ClearLineApp {
             info_row(ui, "后端", backend_name_label(runtime_info));
             ui.add_space(6.0);
             info_row(ui, "降噪", noise_suppression_status_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(ui, "抗风噪", wind_reduction_runtime_label(runtime_info));
             ui.add_space(6.0);
             info_row(ui, "输入格式", input_format_label(runtime_info));
             ui.add_space(6.0);
@@ -810,6 +854,34 @@ fn buffer_health_label(underrun_sample_count: u64, dropped_sample_count: u64) ->
     }
 }
 
+fn wind_reduction_config_label(enabled: bool) -> &'static str {
+    if enabled {
+        "抗风噪增强：开启"
+    } else {
+        "抗风噪增强：关闭"
+    }
+}
+
+fn wind_reduction_config_value(enabled: bool) -> &'static str {
+    if enabled {
+        "开启"
+    } else {
+        "关闭"
+    }
+}
+
+fn wind_reduction_runtime_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    runtime_info
+        .map(|info| {
+            if info.wind_noise_reduction_enabled() {
+                "已启用".to_owned()
+            } else {
+                "未启用".to_owned()
+            }
+        })
+        .unwrap_or_else(|| "未连接音频流".to_owned())
+}
+
 fn backend_name_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
     runtime_info
         .map(|info| info.suppressor().backend_name().to_owned())
@@ -1041,5 +1113,12 @@ mod tests {
         );
         assert_eq!(frame_size_label(Some(&info)), "480 samples");
         assert_eq!(noise_suppression_status_label(None), "未连接音频流");
+    }
+
+    #[test]
+    fn wind_reduction_status_labels_are_chinese() {
+        assert_eq!(wind_reduction_config_label(true), "抗风噪增强：开启");
+        assert_eq!(wind_reduction_config_label(false), "抗风噪增强：关闭");
+        assert_eq!(wind_reduction_runtime_label(None), "未连接音频流");
     }
 }

@@ -7,6 +7,8 @@ use std::{collections::VecDeque, sync::Mutex};
 
 use crate::device::DeviceId;
 #[cfg(windows)]
+use crate::preprocess::{WindNoiseConfig, WindNoiseReducer};
+#[cfg(windows)]
 use crate::suppressor::create_suppressor;
 use crate::suppressor::{AudioFrameFormat, SuppressorMode, SuppressorRuntimeInfo};
 use crate::{ClearLineError, ClearLineResult};
@@ -172,6 +174,7 @@ pub struct PipelineRuntimeInfo {
     input_format: AudioFrameFormat,
     output_format: AudioFrameFormat,
     suppressor: SuppressorRuntimeInfo,
+    wind_noise_reduction_enabled: bool,
 }
 
 impl PipelineRuntimeInfo {
@@ -184,6 +187,7 @@ impl PipelineRuntimeInfo {
             input_format,
             output_format,
             suppressor,
+            wind_noise_reduction_enabled: false,
         }
     }
 
@@ -197,6 +201,15 @@ impl PipelineRuntimeInfo {
 
     pub fn suppressor(self) -> SuppressorRuntimeInfo {
         self.suppressor
+    }
+
+    pub fn with_wind_noise_reduction(mut self, enabled: bool) -> Self {
+        self.wind_noise_reduction_enabled = enabled;
+        self
+    }
+
+    pub fn wind_noise_reduction_enabled(self) -> bool {
+        self.wind_noise_reduction_enabled
     }
 }
 
@@ -351,6 +364,7 @@ pub struct AudioPipelineConfig {
     input_device_id: DeviceId,
     output_device_id: DeviceId,
     suppressor_mode: SuppressorMode,
+    wind_noise_reduction_enabled: bool,
 }
 
 impl AudioPipelineConfig {
@@ -363,6 +377,7 @@ impl AudioPipelineConfig {
             input_device_id,
             output_device_id,
             suppressor_mode,
+            wind_noise_reduction_enabled: false,
         }
     }
 
@@ -376,6 +391,15 @@ impl AudioPipelineConfig {
 
     pub fn suppressor_mode(&self) -> SuppressorMode {
         self.suppressor_mode
+    }
+
+    pub fn with_wind_noise_reduction(mut self, enabled: bool) -> Self {
+        self.wind_noise_reduction_enabled = enabled;
+        self
+    }
+
+    pub fn wind_noise_reduction_enabled(&self) -> bool {
+        self.wind_noise_reduction_enabled
     }
 }
 
@@ -555,6 +579,18 @@ impl AudioPipeline {
                 output_stream_format.channels,
             ),
             suppressor.runtime_info(),
+        )
+        .with_wind_noise_reduction(config.wind_noise_reduction_enabled());
+        let wind_noise_reducer = WindNoiseReducer::new(
+            AudioFrameFormat::new(
+                input_stream_format.sample_rate_hz,
+                input_stream_format.channels,
+            ),
+            if config.wind_noise_reduction_enabled() {
+                WindNoiseConfig::enabled()
+            } else {
+                WindNoiseConfig::default()
+            },
         );
 
         let input_stream = match input_sample_format {
@@ -564,6 +600,7 @@ impl AudioPipeline {
                 meter,
                 sample_buffer.clone(),
                 suppressor,
+                wind_noise_reducer,
                 input_stream_format.channels,
                 output_stream_format.channels,
             ),
@@ -573,6 +610,7 @@ impl AudioPipeline {
                 meter,
                 sample_buffer.clone(),
                 suppressor,
+                wind_noise_reducer,
                 input_stream_format.channels,
                 output_stream_format.channels,
             ),
@@ -582,6 +620,7 @@ impl AudioPipeline {
                 meter,
                 sample_buffer.clone(),
                 suppressor,
+                wind_noise_reducer,
                 input_stream_format.channels,
                 output_stream_format.channels,
             ),
@@ -591,6 +630,7 @@ impl AudioPipeline {
                 meter,
                 sample_buffer.clone(),
                 suppressor,
+                wind_noise_reducer,
                 input_stream_format.channels,
                 output_stream_format.channels,
             ),
@@ -600,6 +640,7 @@ impl AudioPipeline {
                 meter,
                 sample_buffer.clone(),
                 suppressor,
+                wind_noise_reducer,
                 input_stream_format.channels,
                 output_stream_format.channels,
             ),
@@ -609,6 +650,7 @@ impl AudioPipeline {
                 meter,
                 sample_buffer.clone(),
                 suppressor,
+                wind_noise_reducer,
                 input_stream_format.channels,
                 output_stream_format.channels,
             ),
@@ -618,6 +660,7 @@ impl AudioPipeline {
                 meter,
                 sample_buffer.clone(),
                 suppressor,
+                wind_noise_reducer,
                 input_stream_format.channels,
                 output_stream_format.channels,
             ),
@@ -627,6 +670,7 @@ impl AudioPipeline {
                 meter,
                 sample_buffer.clone(),
                 suppressor,
+                wind_noise_reducer,
                 input_stream_format.channels,
                 output_stream_format.channels,
             ),
@@ -636,6 +680,7 @@ impl AudioPipeline {
                 meter,
                 sample_buffer.clone(),
                 suppressor,
+                wind_noise_reducer,
                 input_stream_format.channels,
                 output_stream_format.channels,
             ),
@@ -645,6 +690,7 @@ impl AudioPipeline {
                 meter,
                 sample_buffer.clone(),
                 suppressor,
+                wind_noise_reducer,
                 input_stream_format.channels,
                 output_stream_format.channels,
             ),
@@ -821,6 +867,7 @@ fn build_input_passthrough_stream<T>(
     meter: LevelMeter,
     sample_buffer: AudioSampleBuffer,
     mut suppressor: Box<dyn crate::suppressor::NoiseSuppressor>,
+    mut wind_noise_reducer: WindNoiseReducer,
     input_channels: u16,
     output_channels: u16,
 ) -> ClearLineResult<cpal::Stream>
@@ -838,6 +885,7 @@ where
                 scratch.prepare_processed_buffer();
 
                 meter.update_from_f32_samples(&scratch.input);
+                wind_noise_reducer.process_interleaved(&mut scratch.input);
                 if let Err(error) = suppressor.process(&scratch.input, &mut scratch.processed) {
                     eprintln!("ClearLine suppressor error: {error}");
                     return;
@@ -1098,6 +1146,21 @@ mod tests {
         assert_eq!(info.output_format(), AudioFrameFormat::new(48_000, 2));
         assert_eq!(info.suppressor().backend_name(), "nnnoiseless-rnnoise");
         assert!(info.suppressor().is_real_noise_suppression());
+    }
+
+    #[test]
+    fn wind_noise_reduction_is_disabled_by_default_and_can_be_enabled() {
+        let config = AudioPipelineConfig::new(
+            DeviceId::new("mic-1"),
+            DeviceId::new("out-1"),
+            SuppressorMode::LowLatency,
+        );
+
+        assert!(!config.wind_noise_reduction_enabled());
+
+        let config = config.with_wind_noise_reduction(true);
+
+        assert!(config.wind_noise_reduction_enabled());
     }
 
     #[test]

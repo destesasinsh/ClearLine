@@ -19,7 +19,8 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 - `FrameChunker` 可以把连续音频样本切成固定大小帧，并保留不足一帧的尾部样本，为 RNNoise / DeepFilterNet 接入做准备。
 - `LowLatencySuppressor` 已走固定帧处理路径：当前按约 10ms 帧切片，首帧凑满前输出短暂静音。
 - `rnnoise` feature 下已初步接入 `nnnoiseless`，在 `48kHz / mono / 480 samples` 这种 RNNoise 原生格式下启用真实低延迟降噪；其他格式暂时自动回退到直通占位，避免错误格式导致失真。
-- 显示实时输入电平、实际处理后端、输入/输出格式、固定帧大小、缓冲水位、欠载样本和溢出丢弃样本。
+- 可选 `抗风噪增强` 前处理：高通滤波、低频冲击限幅和 soft limiter，用于强风噪、喷麦等场景。
+- 显示实时输入电平、实际处理后端、抗风噪状态、输入/输出格式、固定帧大小、缓冲水位、欠载样本和溢出丢弃样本。
 - 非 Windows 主机只保证开发期可编译；设备枚举返回空列表。
 
 当前不实现：
@@ -42,6 +43,7 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 │       ├── frame.rs
 │       ├── lib.rs
 │       ├── pipeline.rs
+│       ├── preprocess.rs
 │       └── suppressor.rs
 ├── clearline-app/
 │   ├── Cargo.toml
@@ -122,6 +124,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-authenticode
 - `InputDeviceSelector`：记录并解析用户选择的输入设备。
 - `OutputDeviceSelector`：记录并解析用户选择的输出设备。
 - `FrameChunker`：把连续音频流切成固定大小帧。
+- `WindNoiseReducer`：可选抗风噪前处理，高通滤波后再做冲击限幅和 soft limiter。
 - `NoiseSuppressor`：降噪器 trait。
 - `BypassSuppressor`：无降噪直通，用于测试管线。
 - `LowLatencySuppressor`：低延迟模式，已通过 `FrameChunker` 进入固定帧处理路径；`rnnoise` feature 下会在 RNNoise 原生格式启用 `nnnoiseless` 后端，否则回退直通。
@@ -132,7 +135,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-authenticode
 
 ## 下一步建议
 
-1. 增加抗风噪前处理：高通滤波、低频冲击限幅和 soft limiter。
+1. 实测抗风噪增强的听感，并根据强风噪/喷麦样本微调高通截止频率、冲击阈值和 limiter 曲线。
 2. 增加更完整的输入/输出格式协商，必要时加入单声道转换和 48kHz 重采样，让更多设备能进入 RNNoise 后端。
 3. 增加低延迟模式的算法延迟和队列延迟指标，方便定位听感问题。
 4. 增加虚拟音频线使用说明和设备命名提示。
