@@ -406,7 +406,6 @@ impl ClearLineApp {
             self.selected_device_id.is_some(),
             self.selected_output_device_id.is_some(),
         );
-        let state = self.pipeline.state().clone();
 
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
@@ -431,8 +430,6 @@ impl ClearLineApp {
             });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                state_badge(ui, &state);
-                ui.add_space(10.0);
                 top_control_switch(ui, is_running, can_start, |action| match action {
                     ControlAction::Start => self.start_pipeline(),
                     ControlAction::Stop => self.stop_pipeline(),
@@ -767,28 +764,6 @@ fn info_row(ui: &mut egui::Ui, label: &str, value: impl AsRef<str>) {
             ui.label(RichText::new(value.as_ref()).size(14.0).color(ios_text()));
         });
     });
-}
-
-fn state_badge(ui: &mut egui::Ui, state: &PipelineState) {
-    let (fill, text) = match state {
-        PipelineState::Running => (Color32::from_rgb(52, 199, 89), "运行中"),
-        PipelineState::Starting => (Color32::from_rgb(255, 149, 0), "启动中"),
-        PipelineState::Error(_) => (ios_red(), "错误"),
-        PipelineState::Stopped => (Color32::from_rgb(229, 229, 234), "已停止"),
-    };
-    let text_color = if matches!(state, PipelineState::Stopped) {
-        ios_secondary_text()
-    } else {
-        Color32::WHITE
-    };
-
-    egui::Frame::NONE
-        .fill(fill)
-        .corner_radius(16)
-        .inner_margin(egui::Margin::symmetric(12, 5))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(13.0).strong().color(text_color));
-        });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1209,6 +1184,17 @@ mod tests {
         assert_eq!(
             top_control_hint(true, false, "运行中"),
             "顶部主控可直接停止 · 运行中"
+        );
+    }
+
+    #[test]
+    fn header_does_not_duplicate_state_badge_next_to_top_control() {
+        let source = include_str!("main.rs");
+        let duplicated_badge_call = ["state_", "badge(ui, &state);"].concat();
+
+        assert!(
+            !source.contains(&duplicated_badge_call),
+            "顶部主按钮已经表达开始/停止状态，不应再并排显示运行/停止状态徽标"
         );
     }
 
