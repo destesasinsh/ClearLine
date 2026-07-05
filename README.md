@@ -107,6 +107,14 @@ target/release/clearline-app.exe
 dist/ClearLine.exe
 ```
 
+检查 Windows Authenticode 签名：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-authenticode.ps1 -Path .\dist\ClearLine.exe
+```
+
+本地开发构建默认未签名，可能被 Windows 11 Smart App Control 阻止运行。详见 [`docs/windows-signing.md`](docs/windows-signing.md)。
+
 ## 当前核心接口
 
 - `DeviceEnumerator`：音频输入/输出设备枚举接口。
