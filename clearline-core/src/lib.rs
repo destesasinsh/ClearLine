@@ -1,0 +1,45 @@
+pub mod device;
+pub mod frame;
+pub mod pipeline;
+pub mod suppressor;
+
+pub use device::{
+    AudioInputDevice, AudioOutputDevice, CpalDeviceEnumerator, DeviceEnumerator, DeviceId,
+    InputDeviceSelector, OutputDeviceSelector,
+};
+pub use frame::{FrameChunker, FrameChunkerError};
+pub use pipeline::{
+    AudioPipeline, AudioPipelineConfig, LevelMeter, PipelineMetrics, PipelineState,
+};
+pub use suppressor::{
+    create_suppressor, AudioFrameFormat, BypassSuppressor, HighQualitySuppressor,
+    LowLatencySuppressor, NoiseSuppressor, SuppressorMode,
+};
+
+use thiserror::Error;
+
+pub type ClearLineResult<T> = Result<T, ClearLineError>;
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ClearLineError {
+    #[error("failed to enumerate audio input devices: {0}")]
+    DeviceEnumeration(String),
+
+    #[error("audio device not found: {0}")]
+    DeviceNotFound(String),
+
+    #[error("failed to build audio stream: {0}")]
+    StreamBuild(String),
+
+    #[error("failed to start audio stream: {0}")]
+    StreamPlay(String),
+
+    #[error("unsupported audio sample format: {0}")]
+    UnsupportedSampleFormat(String),
+
+    #[error("input and output buffers have different lengths: input {input}, output {output}")]
+    BufferSizeMismatch { input: usize, output: usize },
+
+    #[error("audio pipeline is already running")]
+    PipelineAlreadyRunning,
+}

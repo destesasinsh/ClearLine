@@ -1,0 +1,17 @@
+[package]
+name = "clearline-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+rnnoise = []
+deepfilternet = []
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+cpal.workspace = true

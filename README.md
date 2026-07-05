@@ -1,0 +1,125 @@
+# ClearLine
+
+ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
+
+目标用户流程：选择真实麦克风设备，ClearLine 对输入做实时降噪，然后把处理后的音频输出到现有虚拟音频线 / 虚拟麦克风设备。用户再把该虚拟设备设为 Windows 默认录音设备，使 Discord、微信、QQ、浏览器会议、游戏语音等应用都使用降噪后的输入。
+
+## 当前 MVP 范围
+
+第一轮先实现可编译的项目骨架、音频管线基础抽象和最小可验证的本地音频入口：
+
+- Rust workspace。
+- `clearline-core`：设备枚举、输入/输出设备选择、降噪器 trait、直通/占位降噪器、管线状态。
+- `clearline-app`：基于 `eframe/egui` 的中文桌面 UI。
+- Windows 上通过 `cpal` 枚举输入和输出设备。
+- Windows 上启动输入 stream、输出 stream，并通过环形缓冲做直通输出。
+- 直通阶段会让输出 stream 使用输入采样率，并在写入缓冲前做基础声道转换，避免输入/输出默认格式不一致导致电子音。
+- 输出端启动时会等待约 20ms 预缓冲，避免启动瞬间误报欠载。
+- 音频回调会复用临时缓冲，减少实时路径中的堆分配和延迟抖动。
+- `FrameChunker` 可以把连续音频样本切成固定大小帧，并保留不足一帧的尾部样本，为 RNNoise / DeepFilterNet 接入做准备。
+- `LowLatencySuppressor` 已走固定帧处理路径：当前按约 10ms 帧切片，首帧凑满前输出短暂静音，真实 RNNoise 后端后续替换帧内直通占位逻辑。
+- 显示实时输入电平、缓冲水位、欠载样本和溢出丢弃样本。
+- 非 Windows 主机只保证开发期可编译；设备枚举返回空列表。
+
+当前不实现：
+
+- 自研 Windows 虚拟音频驱动。
+- RNNoise 真实接入。
+- DeepFilterNet 真实接入。
+- 完整采样率 / 声道数格式协商和重采样。
+- 自动设置 Windows 默认录音设备。
+- 账号系统、云端处理、多麦克风混音、直播声卡功能。
+
+## 项目结构
+
+```text
+.
+├── Cargo.toml
+├── clearline-core/
+│   ├── Cargo.toml
+│   └── src/
+│       ├── device.rs
+│       ├── frame.rs
+│       ├── lib.rs
+│       ├── pipeline.rs
+│       └── suppressor.rs
+├── clearline-app/
+│   ├── Cargo.toml
+│   └── src/main.rs
+└── docs/
+    ├── mvp.md
+    └── superpowers/
+```
+
+## 开发命令
+
+格式化：
+
+```bash
+cargo fmt
+```
+
+检查整个 workspace：
+
+```bash
+cargo check
+```
+
+运行 core 测试：
+
+```bash
+cargo test -p clearline-core
+```
+
+运行桌面 UI：
+
+```bash
+cargo run -p clearline-app
+```
+
+构建 Windows release exe：
+
+```bash
+cargo build -p clearline-app --release
+```
+
+如果在 WSL 中调用 Windows Rust 工具链，本机可用命令是：
+
+```bash
+/mnt/c/Users/DHX/.cargo/bin/cargo.exe build -p clearline-app --release
+```
+
+默认产物：
+
+```text
+target/release/clearline-app.exe
+```
+
+当前也可以复制为更面向用户的文件名：
+
+```text
+dist/ClearLine.exe
+```
+
+## 当前核心接口
+
+- `DeviceEnumerator`：音频输入/输出设备枚举接口。
+- `CpalDeviceEnumerator`：Windows CPAL 输入/输出设备枚举实现。
+- `InputDeviceSelector`：记录并解析用户选择的输入设备。
+- `OutputDeviceSelector`：记录并解析用户选择的输出设备。
+- `FrameChunker`：把连续音频流切成固定大小帧。
+- `NoiseSuppressor`：降噪器 trait。
+- `BypassSuppressor`：无降噪直通，用于测试管线。
+- `LowLatencySuppressor`：低延迟模式占位，已通过 `FrameChunker` 进入固定帧处理路径，后续接 RNNoise 或类似方案。
+- `HighQualitySuppressor`：高质量模式占位，后续接 DeepFilterNet 或类似方案。
+- `PipelineState`：`Stopped` / `Starting` / `Running` / `Error`。
+
+## 下一步建议
+
+1. 在 `LowLatencySuppressor` 的固定帧路径后面接入真实 RNNoise 或类似轻量后端。
+2. 增加低延迟模式的帧大小、算法延迟和队列延迟指标，方便定位听感问题。
+3. 增加更完整的输入/输出格式协商，必要时加入重采样。
+4. 增加虚拟音频线使用说明和设备命名提示。
+5. 接入高质量降噪后端，优先评估 DeepFilterNet 的 Rust/ONNX/FFI 方案。
+6. 增加输出延迟估算和缓冲水位稳定性建议。
+7. 封装 Windows 默认录音设备设置接口，避免在 UI 层写死 Windows API。

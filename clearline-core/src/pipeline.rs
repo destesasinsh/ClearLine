@@ -1,0 +1,1091 @@
+use std::sync::{
+    atomic::{AtomicU32, Ordering},
+    Arc,
+};
+#[cfg(any(windows, test))]
+use std::{collections::VecDeque, sync::Mutex};
+
+use crate::device::DeviceId;
+use crate::suppressor::SuppressorMode;
+#[cfg(windows)]
+use crate::suppressor::{create_suppressor, AudioFrameFormat};
+use crate::{ClearLineError, ClearLineResult};
+
+#[cfg(windows)]
+use cpal::{
+    traits::{DeviceTrait, HostTrait, StreamTrait},
+    FromSample, Sample, SampleFormat, SizedSample,
+};
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+struct AudioSampleBuffer {
+    inner: Arc<Mutex<AudioSampleBufferState>>,
+    capacity: usize,
+    prebuffer_samples: usize,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug)]
+struct AudioSampleBufferState {
+    samples: VecDeque<f32>,
+    underrun_sample_count: u64,
+    dropped_sample_count: u64,
+    is_primed: bool,
+}
+
+#[cfg(any(windows, test))]
+impl AudioSampleBuffer {
+    fn new(capacity: usize) -> Self {
+        Self::with_prebuffer(capacity, 0)
+    }
+
+    fn with_prebuffer(capacity: usize, prebuffer_samples: usize) -> Self {
+        let capacity = capacity.max(1);
+        let prebuffer_samples = prebuffer_samples.min(capacity);
+        Self {
+            inner: Arc::new(Mutex::new(AudioSampleBufferState {
+                samples: VecDeque::with_capacity(capacity),
+                underrun_sample_count: 0,
+                dropped_sample_count: 0,
+                is_primed: prebuffer_samples == 0,
+            })),
+            capacity,
+            prebuffer_samples,
+        }
+    }
+
+    fn push_samples(&self, samples: &[f32]) {
+        let mut state = self.lock_state();
+        for sample in samples {
+            if state.samples.len() == self.capacity {
+                state.samples.pop_front();
+                state.dropped_sample_count += 1;
+            }
+            state.samples.push_back(sample.clamp(-1.0, 1.0));
+        }
+
+        if state.samples.len() >= self.prebuffer_samples {
+            state.is_primed = true;
+        }
+    }
+
+    fn pop_samples_or_zero(&self, output: &mut [f32]) {
+        let mut state = self.lock_state();
+        if !state.is_primed {
+            output.fill(0.0);
+            return;
+        }
+
+        for sample in output {
+            match state.samples.pop_front() {
+                Some(value) => *sample = value,
+                None => {
+                    state.underrun_sample_count += 1;
+                    state.is_primed = self.prebuffer_samples == 0;
+                    *sample = 0.0;
+                }
+            }
+        }
+    }
+
+    fn metrics(&self) -> PipelineMetrics {
+        let state = self.lock_state();
+        PipelineMetrics::new(
+            state.samples.len(),
+            self.capacity,
+            state.underrun_sample_count,
+            state.dropped_sample_count,
+        )
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, AudioSampleBufferState> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+#[cfg(any(windows, test))]
+impl Default for AudioSampleBuffer {
+    fn default() -> Self {
+        Self::new(48_000)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PipelineMetrics {
+    buffered_samples: usize,
+    capacity_samples: usize,
+    underrun_sample_count: u64,
+    dropped_sample_count: u64,
+}
+
+impl PipelineMetrics {
+    fn new(
+        buffered_samples: usize,
+        capacity_samples: usize,
+        underrun_sample_count: u64,
+        dropped_sample_count: u64,
+    ) -> Self {
+        Self {
+            buffered_samples,
+            capacity_samples,
+            underrun_sample_count,
+            dropped_sample_count,
+        }
+    }
+
+    pub fn buffered_samples(self) -> usize {
+        self.buffered_samples
+    }
+
+    pub fn capacity_samples(self) -> usize {
+        self.capacity_samples
+    }
+
+    pub fn underrun_sample_count(self) -> u64 {
+        self.underrun_sample_count
+    }
+
+    pub fn dropped_sample_count(self) -> u64 {
+        self.dropped_sample_count
+    }
+
+    pub fn fill_ratio(self) -> f32 {
+        if self.capacity_samples == 0 {
+            0.0
+        } else {
+            (self.buffered_samples as f32 / self.capacity_samples as f32).clamp(0.0, 1.0)
+        }
+    }
+}
+
+impl Default for PipelineMetrics {
+    fn default() -> Self {
+        Self::new(0, 0, 0, 0)
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AudioStreamFormat {
+    sample_rate_hz: u32,
+    channels: u16,
+}
+
+#[cfg(any(windows, test))]
+impl AudioStreamFormat {
+    fn new(sample_rate_hz: u32, channels: u16) -> Self {
+        Self {
+            sample_rate_hz: sample_rate_hz.max(1),
+            channels: channels.max(1),
+        }
+    }
+
+    #[cfg(windows)]
+    fn from_cpal_config(config: &cpal::StreamConfig) -> Self {
+        Self::new(config.sample_rate, config.channels)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn passthrough_output_format(
+    input: AudioStreamFormat,
+    output_default: AudioStreamFormat,
+) -> AudioStreamFormat {
+    AudioStreamFormat::new(input.sample_rate_hz, output_default.channels)
+}
+
+#[cfg(any(windows, test))]
+fn append_converted_channels(
+    input: &[f32],
+    input_channels: u16,
+    output_channels: u16,
+    output: &mut Vec<f32>,
+) {
+    let input_channels = usize::from(input_channels.max(1));
+    let output_channels = usize::from(output_channels.max(1));
+    output.reserve(input.len() / input_channels * output_channels);
+
+    for frame in input.chunks_exact(input_channels) {
+        if output_channels == input_channels {
+            output.extend_from_slice(frame);
+            continue;
+        }
+
+        if output_channels == 1 {
+            let mixed = frame.iter().copied().sum::<f32>() / input_channels as f32;
+            output.push(mixed);
+            continue;
+        }
+
+        if input_channels == 1 {
+            output.extend(std::iter::repeat_n(frame[0], output_channels));
+            continue;
+        }
+
+        for channel_index in 0..output_channels {
+            let source_index = channel_index.min(input_channels - 1);
+            output.push(frame[source_index]);
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+struct InputCallbackScratch {
+    input: Vec<f32>,
+    processed: Vec<f32>,
+    converted: Vec<f32>,
+}
+
+#[cfg(any(windows, test))]
+impl InputCallbackScratch {
+    #[cfg(test)]
+    fn copy_from_f32_samples(&mut self, samples: &[f32]) {
+        self.input.clear();
+        self.input.extend_from_slice(samples);
+    }
+
+    #[cfg(windows)]
+    fn copy_from_samples<T>(&mut self, samples: &[T])
+    where
+        T: Sample,
+        f32: FromSample<T>,
+    {
+        self.input.clear();
+        self.input
+            .extend(samples.iter().map(|sample| sample.to_sample::<f32>()));
+    }
+
+    fn prepare_processed_buffer(&mut self) {
+        self.processed.resize(self.input.len(), 0.0);
+    }
+
+    #[cfg(test)]
+    fn capacities(&self) -> (usize, usize, usize) {
+        (
+            self.input.capacity(),
+            self.processed.capacity(),
+            self.converted.capacity(),
+        )
+    }
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Default)]
+struct OutputCallbackScratch {
+    samples: Vec<f32>,
+}
+
+#[cfg(any(windows, test))]
+impl OutputCallbackScratch {
+    fn resize(&mut self, len: usize) {
+        self.samples.resize(len, 0.0);
+    }
+
+    fn samples_mut(&mut self) -> &mut [f32] {
+        &mut self.samples
+    }
+
+    fn samples(&self) -> &[f32] {
+        &self.samples
+    }
+
+    #[cfg(test)]
+    fn capacity(&self) -> usize {
+        self.samples.capacity()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PipelineState {
+    Stopped,
+    Starting,
+    Running,
+    Error(String),
+}
+
+impl PipelineState {
+    pub fn is_running(&self) -> bool {
+        matches!(self, PipelineState::Running)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioPipelineConfig {
+    input_device_id: DeviceId,
+    output_device_id: DeviceId,
+    suppressor_mode: SuppressorMode,
+}
+
+impl AudioPipelineConfig {
+    pub fn new(
+        input_device_id: DeviceId,
+        output_device_id: DeviceId,
+        suppressor_mode: SuppressorMode,
+    ) -> Self {
+        Self {
+            input_device_id,
+            output_device_id,
+            suppressor_mode,
+        }
+    }
+
+    pub fn input_device_id(&self) -> &DeviceId {
+        &self.input_device_id
+    }
+
+    pub fn output_device_id(&self) -> &DeviceId {
+        &self.output_device_id
+    }
+
+    pub fn suppressor_mode(&self) -> SuppressorMode {
+        self.suppressor_mode
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LevelMeter {
+    level_bits: Arc<AtomicU32>,
+}
+
+impl LevelMeter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.level_bits.load(Ordering::Relaxed))
+    }
+
+    pub fn reset(&self) {
+        self.set_level(0.0);
+    }
+
+    pub fn update_from_f32_samples(&self, samples: &[f32]) {
+        self.set_level(peak_level(samples.iter().copied()));
+    }
+
+    fn set_level(&self, level: f32) {
+        self.level_bits
+            .store(level.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
+}
+
+impl Default for LevelMeter {
+    fn default() -> Self {
+        Self {
+            level_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+        }
+    }
+}
+
+fn peak_level(samples: impl IntoIterator<Item = f32>) -> f32 {
+    samples
+        .into_iter()
+        .map(|sample| sample.abs())
+        .fold(0.0_f32, f32::max)
+        .clamp(0.0, 1.0)
+}
+
+pub struct AudioPipeline {
+    state: PipelineState,
+    config: Option<AudioPipelineConfig>,
+    level_meter: LevelMeter,
+    #[cfg(windows)]
+    sample_buffer: Option<AudioSampleBuffer>,
+    #[cfg(windows)]
+    input_stream: Option<cpal::Stream>,
+    #[cfg(windows)]
+    output_stream: Option<cpal::Stream>,
+}
+
+impl AudioPipeline {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn state(&self) -> &PipelineState {
+        &self.state
+    }
+
+    pub fn config(&self) -> Option<&AudioPipelineConfig> {
+        self.config.as_ref()
+    }
+
+    pub fn input_level(&self) -> f32 {
+        self.level_meter.level()
+    }
+
+    pub fn metrics(&self) -> PipelineMetrics {
+        #[cfg(windows)]
+        {
+            self.sample_buffer
+                .as_ref()
+                .map(AudioSampleBuffer::metrics)
+                .unwrap_or_default()
+        }
+
+        #[cfg(not(windows))]
+        {
+            PipelineMetrics::default()
+        }
+    }
+
+    pub fn start(&mut self, config: AudioPipelineConfig) -> ClearLineResult<()> {
+        if matches!(self.state, PipelineState::Starting | PipelineState::Running) {
+            return Err(ClearLineError::PipelineAlreadyRunning);
+        }
+
+        self.state = PipelineState::Starting;
+        self.level_meter.reset();
+
+        if let Err(error) = self.start_platform_streams(&config) {
+            self.fail(error.to_string());
+            return Err(error);
+        }
+
+        self.config = Some(config);
+        self.state = PipelineState::Running;
+        Ok(())
+    }
+
+    pub fn stop(&mut self) {
+        self.stop_platform_streams();
+        self.config = None;
+        self.level_meter.reset();
+        self.state = PipelineState::Stopped;
+    }
+
+    pub fn fail(&mut self, message: impl Into<String>) {
+        self.stop_platform_streams();
+        self.config = None;
+        self.level_meter.reset();
+        self.state = PipelineState::Error(message.into());
+    }
+
+    #[cfg(windows)]
+    fn start_platform_streams(&mut self, config: &AudioPipelineConfig) -> ClearLineResult<()> {
+        let host = cpal::default_host();
+        let input_device = resolve_input_device(&host, config.input_device_id())?;
+        let output_device = resolve_output_device(&host, config.output_device_id())?;
+
+        let input_supported_config = input_device
+            .default_input_config()
+            .map_err(|error| ClearLineError::StreamBuild(error.to_string()))?;
+        let output_supported_config = output_device
+            .default_output_config()
+            .map_err(|error| ClearLineError::StreamBuild(error.to_string()))?;
+
+        let input_sample_format = input_supported_config.sample_format();
+        let output_sample_format = output_supported_config.sample_format();
+        let input_stream_config = input_supported_config.config();
+        let mut output_stream_config = output_supported_config.config();
+        let input_stream_format = AudioStreamFormat::from_cpal_config(&input_stream_config);
+        let output_stream_format = passthrough_output_format(
+            input_stream_format,
+            AudioStreamFormat::from_cpal_config(&output_stream_config),
+        );
+        output_stream_config.sample_rate = output_stream_format.sample_rate_hz;
+        output_stream_config.channels = output_stream_format.channels;
+
+        let sample_buffer_capacity =
+            buffer_capacity_samples(&input_stream_config, &output_stream_config);
+        let sample_buffer = AudioSampleBuffer::with_prebuffer(
+            sample_buffer_capacity,
+            startup_prebuffer_samples(&output_stream_config),
+        );
+        let meter = self.level_meter.clone();
+        let suppressor = create_suppressor(
+            config.suppressor_mode(),
+            AudioFrameFormat::new(
+                input_stream_format.sample_rate_hz,
+                input_stream_format.channels,
+            ),
+        );
+
+        let input_stream = match input_sample_format {
+            SampleFormat::I8 => build_input_passthrough_stream::<i8>(
+                &input_device,
+                input_stream_config,
+                meter,
+                sample_buffer.clone(),
+                suppressor,
+                input_stream_format.channels,
+                output_stream_format.channels,
+            ),
+            SampleFormat::I16 => build_input_passthrough_stream::<i16>(
+                &input_device,
+                input_stream_config,
+                meter,
+                sample_buffer.clone(),
+                suppressor,
+                input_stream_format.channels,
+                output_stream_format.channels,
+            ),
+            SampleFormat::I32 => build_input_passthrough_stream::<i32>(
+                &input_device,
+                input_stream_config,
+                meter,
+                sample_buffer.clone(),
+                suppressor,
+                input_stream_format.channels,
+                output_stream_format.channels,
+            ),
+            SampleFormat::I64 => build_input_passthrough_stream::<i64>(
+                &input_device,
+                input_stream_config,
+                meter,
+                sample_buffer.clone(),
+                suppressor,
+                input_stream_format.channels,
+                output_stream_format.channels,
+            ),
+            SampleFormat::U8 => build_input_passthrough_stream::<u8>(
+                &input_device,
+                input_stream_config,
+                meter,
+                sample_buffer.clone(),
+                suppressor,
+                input_stream_format.channels,
+                output_stream_format.channels,
+            ),
+            SampleFormat::U16 => build_input_passthrough_stream::<u16>(
+                &input_device,
+                input_stream_config,
+                meter,
+                sample_buffer.clone(),
+                suppressor,
+                input_stream_format.channels,
+                output_stream_format.channels,
+            ),
+            SampleFormat::U32 => build_input_passthrough_stream::<u32>(
+                &input_device,
+                input_stream_config,
+                meter,
+                sample_buffer.clone(),
+                suppressor,
+                input_stream_format.channels,
+                output_stream_format.channels,
+            ),
+            SampleFormat::U64 => build_input_passthrough_stream::<u64>(
+                &input_device,
+                input_stream_config,
+                meter,
+                sample_buffer.clone(),
+                suppressor,
+                input_stream_format.channels,
+                output_stream_format.channels,
+            ),
+            SampleFormat::F32 => build_input_passthrough_stream::<f32>(
+                &input_device,
+                input_stream_config,
+                meter,
+                sample_buffer.clone(),
+                suppressor,
+                input_stream_format.channels,
+                output_stream_format.channels,
+            ),
+            SampleFormat::F64 => build_input_passthrough_stream::<f64>(
+                &input_device,
+                input_stream_config,
+                meter,
+                sample_buffer.clone(),
+                suppressor,
+                input_stream_format.channels,
+                output_stream_format.channels,
+            ),
+            unsupported => Err(ClearLineError::UnsupportedSampleFormat(format!(
+                "input {unsupported}"
+            ))),
+        }?;
+
+        let output_stream = match output_sample_format {
+            SampleFormat::I8 => build_output_passthrough_stream::<i8>(
+                &output_device,
+                output_stream_config,
+                sample_buffer.clone(),
+            ),
+            SampleFormat::I16 => build_output_passthrough_stream::<i16>(
+                &output_device,
+                output_stream_config,
+                sample_buffer.clone(),
+            ),
+            SampleFormat::I32 => build_output_passthrough_stream::<i32>(
+                &output_device,
+                output_stream_config,
+                sample_buffer.clone(),
+            ),
+            SampleFormat::I64 => build_output_passthrough_stream::<i64>(
+                &output_device,
+                output_stream_config,
+                sample_buffer.clone(),
+            ),
+            SampleFormat::U8 => build_output_passthrough_stream::<u8>(
+                &output_device,
+                output_stream_config,
+                sample_buffer.clone(),
+            ),
+            SampleFormat::U16 => build_output_passthrough_stream::<u16>(
+                &output_device,
+                output_stream_config,
+                sample_buffer.clone(),
+            ),
+            SampleFormat::U32 => build_output_passthrough_stream::<u32>(
+                &output_device,
+                output_stream_config,
+                sample_buffer.clone(),
+            ),
+            SampleFormat::U64 => build_output_passthrough_stream::<u64>(
+                &output_device,
+                output_stream_config,
+                sample_buffer.clone(),
+            ),
+            SampleFormat::F32 => build_output_passthrough_stream::<f32>(
+                &output_device,
+                output_stream_config,
+                sample_buffer.clone(),
+            ),
+            SampleFormat::F64 => build_output_passthrough_stream::<f64>(
+                &output_device,
+                output_stream_config,
+                sample_buffer.clone(),
+            ),
+            unsupported => Err(ClearLineError::UnsupportedSampleFormat(format!(
+                "output {unsupported}"
+            ))),
+        }?;
+
+        output_stream
+            .play()
+            .map_err(|error| ClearLineError::StreamPlay(error.to_string()))?;
+        input_stream
+            .play()
+            .map_err(|error| ClearLineError::StreamPlay(error.to_string()))?;
+
+        self.output_stream = Some(output_stream);
+        self.input_stream = Some(input_stream);
+        self.sample_buffer = Some(sample_buffer);
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn start_platform_streams(&mut self, _config: &AudioPipelineConfig) -> ClearLineResult<()> {
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn stop_platform_streams(&mut self) {
+        self.input_stream = None;
+        self.output_stream = None;
+        self.sample_buffer = None;
+    }
+
+    #[cfg(not(windows))]
+    fn stop_platform_streams(&mut self) {}
+}
+
+impl Default for AudioPipeline {
+    fn default() -> Self {
+        Self {
+            state: PipelineState::Stopped,
+            config: None,
+            level_meter: LevelMeter::default(),
+            #[cfg(windows)]
+            sample_buffer: None,
+            #[cfg(windows)]
+            input_stream: None,
+            #[cfg(windows)]
+            output_stream: None,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn resolve_input_device(host: &cpal::Host, device_id: &DeviceId) -> ClearLineResult<cpal::Device> {
+    if let Ok(cpal_id) = device_id.as_str().parse::<cpal::DeviceId>() {
+        if let Some(device) = host.device_by_id(&cpal_id) {
+            return Ok(device);
+        }
+    }
+
+    let mut devices = host
+        .input_devices()
+        .map_err(|error| ClearLineError::DeviceEnumeration(error.to_string()))?;
+    devices
+        .find(|device| {
+            device
+                .id()
+                .is_ok_and(|id| id.to_string() == device_id.as_str())
+        })
+        .ok_or_else(|| ClearLineError::DeviceNotFound(device_id.as_str().to_owned()))
+}
+
+#[cfg(windows)]
+fn resolve_output_device(host: &cpal::Host, device_id: &DeviceId) -> ClearLineResult<cpal::Device> {
+    if let Ok(cpal_id) = device_id.as_str().parse::<cpal::DeviceId>() {
+        if let Some(device) = host.device_by_id(&cpal_id) {
+            return Ok(device);
+        }
+    }
+
+    let mut devices = host
+        .output_devices()
+        .map_err(|error| ClearLineError::DeviceEnumeration(error.to_string()))?;
+    devices
+        .find(|device| {
+            device
+                .id()
+                .is_ok_and(|id| id.to_string() == device_id.as_str())
+        })
+        .ok_or_else(|| ClearLineError::DeviceNotFound(device_id.as_str().to_owned()))
+}
+
+#[cfg(windows)]
+fn buffer_capacity_samples(input: &cpal::StreamConfig, output: &cpal::StreamConfig) -> usize {
+    let input_samples_per_second = input.sample_rate as usize * usize::from(input.channels);
+    let output_samples_per_second = output.sample_rate as usize * usize::from(output.channels);
+
+    input_samples_per_second
+        .max(output_samples_per_second)
+        .max(1)
+        * 2
+}
+
+#[cfg(windows)]
+fn startup_prebuffer_samples(output: &cpal::StreamConfig) -> usize {
+    let output_samples_per_second = output.sample_rate as usize * usize::from(output.channels);
+
+    (output_samples_per_second / 50).max(1)
+}
+
+#[cfg(windows)]
+fn build_input_passthrough_stream<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    meter: LevelMeter,
+    sample_buffer: AudioSampleBuffer,
+    mut suppressor: Box<dyn crate::suppressor::NoiseSuppressor>,
+    input_channels: u16,
+    output_channels: u16,
+) -> ClearLineResult<cpal::Stream>
+where
+    T: SizedSample + Sample + Send + 'static,
+    f32: FromSample<T>,
+{
+    let mut scratch = InputCallbackScratch::default();
+
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                scratch.copy_from_samples(data);
+                scratch.prepare_processed_buffer();
+
+                meter.update_from_f32_samples(&scratch.input);
+                if let Err(error) = suppressor.process(&scratch.input, &mut scratch.processed) {
+                    eprintln!("ClearLine suppressor error: {error}");
+                    return;
+                }
+
+                scratch.converted.clear();
+                append_converted_channels(
+                    &scratch.processed,
+                    input_channels,
+                    output_channels,
+                    &mut scratch.converted,
+                );
+                sample_buffer.push_samples(&scratch.converted);
+            },
+            move |error| {
+                eprintln!("ClearLine input stream error: {error}");
+            },
+            None,
+        )
+        .map_err(|error| ClearLineError::StreamBuild(error.to_string()))
+}
+
+#[cfg(windows)]
+fn build_output_passthrough_stream<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    sample_buffer: AudioSampleBuffer,
+) -> ClearLineResult<cpal::Stream>
+where
+    T: SizedSample + Sample + Send + 'static + FromSample<f32>,
+{
+    let mut scratch = OutputCallbackScratch::default();
+
+    device
+        .build_output_stream(
+            config,
+            move |data: &mut [T], _| {
+                scratch.resize(data.len());
+                sample_buffer.pop_samples_or_zero(scratch.samples_mut());
+
+                for (sample, value) in data.iter_mut().zip(scratch.samples().iter().copied()) {
+                    *sample = T::from_sample(value);
+                }
+            },
+            move |error| {
+                eprintln!("ClearLine output stream error: {error}");
+            },
+            None,
+        )
+        .map_err(|error| ClearLineError::StreamBuild(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device::DeviceId;
+    use crate::suppressor::SuppressorMode;
+
+    #[test]
+    fn pipeline_starts_and_stops_with_selected_config() {
+        let mut pipeline = AudioPipeline::new();
+        assert_eq!(pipeline.state(), &PipelineState::Stopped);
+
+        let config = AudioPipelineConfig::new(
+            DeviceId::new("mic-1"),
+            DeviceId::new("out-1"),
+            SuppressorMode::Bypass,
+        );
+        pipeline.start(config.clone()).unwrap();
+
+        assert_eq!(pipeline.state(), &PipelineState::Running);
+        assert_eq!(pipeline.config(), Some(&config));
+        assert_eq!(
+            pipeline.config().unwrap().output_device_id().as_str(),
+            "out-1"
+        );
+
+        pipeline.stop();
+
+        assert_eq!(pipeline.state(), &PipelineState::Stopped);
+        assert_eq!(pipeline.config(), None);
+    }
+
+    #[test]
+    fn pipeline_can_store_error_state() {
+        let mut pipeline = AudioPipeline::new();
+
+        pipeline.fail("input device unavailable");
+
+        assert_eq!(
+            pipeline.state(),
+            &PipelineState::Error("input device unavailable".to_owned())
+        );
+    }
+
+    #[test]
+    fn level_meter_tracks_peak_absolute_sample() {
+        let meter = LevelMeter::new();
+
+        meter.update_from_f32_samples(&[0.0, -0.25, 0.75, -0.5]);
+
+        assert!((meter.level() - 0.75).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn level_meter_clamps_samples_to_unit_range() {
+        let meter = LevelMeter::new();
+
+        meter.update_from_f32_samples(&[0.0, -2.0, 1.5]);
+
+        assert!((meter.level() - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn pipeline_exposes_initial_zero_input_level() {
+        let pipeline = AudioPipeline::new();
+
+        assert_eq!(pipeline.input_level(), 0.0);
+    }
+
+    #[test]
+    fn sample_buffer_preserves_fifo_order() {
+        let buffer = AudioSampleBuffer::new(4);
+
+        buffer.push_samples(&[0.1, 0.2, 0.3]);
+
+        let mut output = [0.0; 3];
+        buffer.pop_samples_or_zero(&mut output);
+
+        assert_eq!(output, [0.1, 0.2, 0.3]);
+    }
+
+    #[test]
+    fn sample_buffer_drops_oldest_samples_when_full() {
+        let buffer = AudioSampleBuffer::new(3);
+
+        buffer.push_samples(&[0.1, 0.2, 0.3, 0.4]);
+
+        let mut output = [0.0; 3];
+        buffer.pop_samples_or_zero(&mut output);
+
+        assert_eq!(output, [0.2, 0.3, 0.4]);
+    }
+
+    #[test]
+    fn sample_buffer_zero_fills_when_empty() {
+        let buffer = AudioSampleBuffer::new(3);
+
+        buffer.push_samples(&[0.5]);
+
+        let mut output = [0.0; 3];
+        buffer.pop_samples_or_zero(&mut output);
+
+        assert_eq!(output, [0.5, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn sample_buffer_reports_fill_underrun_and_drop_metrics() {
+        let buffer = AudioSampleBuffer::new(3);
+
+        buffer.push_samples(&[0.1, 0.2, 0.3, 0.4]);
+        let after_push = buffer.metrics();
+        assert_eq!(after_push.buffered_samples(), 3);
+        assert_eq!(after_push.capacity_samples(), 3);
+        assert_eq!(after_push.dropped_sample_count(), 1);
+        assert!((after_push.fill_ratio() - 1.0).abs() < f32::EPSILON);
+
+        let mut output = [0.0; 5];
+        buffer.pop_samples_or_zero(&mut output);
+        let after_pop = buffer.metrics();
+
+        assert_eq!(after_pop.buffered_samples(), 0);
+        assert_eq!(after_pop.underrun_sample_count(), 2);
+    }
+
+    #[test]
+    fn sample_buffer_does_not_count_underrun_before_prebuffer_is_ready() {
+        let buffer = AudioSampleBuffer::with_prebuffer(8, 4);
+
+        let mut early_output = [1.0; 2];
+        buffer.pop_samples_or_zero(&mut early_output);
+
+        assert_eq!(early_output, [0.0, 0.0]);
+        assert_eq!(buffer.metrics().underrun_sample_count(), 0);
+        assert_eq!(buffer.metrics().buffered_samples(), 0);
+
+        buffer.push_samples(&[0.1, 0.2, 0.3]);
+        let mut not_ready_output = [1.0; 2];
+        buffer.pop_samples_or_zero(&mut not_ready_output);
+
+        assert_eq!(not_ready_output, [0.0, 0.0]);
+        assert_eq!(buffer.metrics().underrun_sample_count(), 0);
+        assert_eq!(buffer.metrics().buffered_samples(), 3);
+
+        buffer.push_samples(&[0.4]);
+        let mut ready_output = [0.0; 2];
+        buffer.pop_samples_or_zero(&mut ready_output);
+
+        assert_eq!(ready_output, [0.1, 0.2]);
+        assert_eq!(buffer.metrics().underrun_sample_count(), 0);
+        assert_eq!(buffer.metrics().buffered_samples(), 2);
+    }
+
+    #[test]
+    fn sample_buffer_reenters_prebuffer_after_real_underrun() {
+        let buffer = AudioSampleBuffer::with_prebuffer(8, 2);
+        buffer.push_samples(&[0.1, 0.2]);
+
+        let mut output = [0.0; 4];
+        buffer.pop_samples_or_zero(&mut output);
+
+        assert_eq!(output, [0.1, 0.2, 0.0, 0.0]);
+        assert_eq!(buffer.metrics().underrun_sample_count(), 2);
+
+        buffer.push_samples(&[0.3]);
+        let mut rebuffering_output = [1.0; 1];
+        buffer.pop_samples_or_zero(&mut rebuffering_output);
+
+        assert_eq!(rebuffering_output, [0.0]);
+        assert_eq!(buffer.metrics().underrun_sample_count(), 2);
+        assert_eq!(buffer.metrics().buffered_samples(), 1);
+    }
+
+    #[test]
+    fn pipeline_exposes_initial_zero_metrics() {
+        let pipeline = AudioPipeline::new();
+        let metrics = pipeline.metrics();
+
+        assert_eq!(metrics.buffered_samples(), 0);
+        assert_eq!(metrics.capacity_samples(), 0);
+        assert_eq!(metrics.underrun_sample_count(), 0);
+        assert_eq!(metrics.dropped_sample_count(), 0);
+        assert_eq!(metrics.fill_ratio(), 0.0);
+    }
+
+    #[test]
+    fn passthrough_output_format_uses_input_sample_rate() {
+        let input = AudioStreamFormat::new(44_100, 1);
+        let output_default = AudioStreamFormat::new(48_000, 2);
+
+        let output = passthrough_output_format(input, output_default);
+
+        assert_eq!(output, AudioStreamFormat::new(44_100, 2));
+    }
+
+    #[test]
+    fn channel_adapter_duplicates_mono_to_stereo() {
+        let mut output = Vec::new();
+
+        append_converted_channels(&[0.25, -0.5], 1, 2, &mut output);
+
+        assert_eq!(output, [0.25, 0.25, -0.5, -0.5]);
+    }
+
+    #[test]
+    fn channel_adapter_averages_stereo_to_mono() {
+        let mut output = Vec::new();
+
+        append_converted_channels(&[0.25, 0.75, -0.25, 0.25], 2, 1, &mut output);
+
+        assert_eq!(output, [0.5, 0.0]);
+    }
+
+    #[test]
+    fn input_callback_scratch_reuses_allocations_for_same_or_smaller_buffers() {
+        let mut scratch = InputCallbackScratch::default();
+
+        scratch.copy_from_f32_samples(&[0.1, 0.2, 0.3, 0.4]);
+        scratch.prepare_processed_buffer();
+        scratch.converted.clear();
+        append_converted_channels(&scratch.processed, 1, 2, &mut scratch.converted);
+        let capacities = scratch.capacities();
+
+        scratch.copy_from_f32_samples(&[0.5, 0.6, 0.7, 0.8]);
+        scratch.prepare_processed_buffer();
+        scratch.converted.clear();
+        append_converted_channels(&scratch.processed, 1, 2, &mut scratch.converted);
+
+        assert_eq!(scratch.capacities(), capacities);
+
+        scratch.copy_from_f32_samples(&[0.9, 1.0]);
+        scratch.prepare_processed_buffer();
+        scratch.converted.clear();
+        append_converted_channels(&scratch.processed, 1, 2, &mut scratch.converted);
+
+        assert_eq!(scratch.capacities(), capacities);
+    }
+
+    #[test]
+    fn output_callback_scratch_reuses_allocations_for_same_or_smaller_buffers() {
+        let mut scratch = OutputCallbackScratch::default();
+
+        scratch.resize(128);
+        scratch.samples_mut()[0] = 0.25;
+        assert_eq!(scratch.samples()[0], 0.25);
+        let capacity = scratch.capacity();
+
+        scratch.resize(128);
+        assert_eq!(scratch.capacity(), capacity);
+
+        scratch.resize(64);
+        assert_eq!(scratch.capacity(), capacity);
+    }
+}

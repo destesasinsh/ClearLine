@@ -1,0 +1,921 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use std::{fs, sync::Arc, time::Duration};
+
+use clearline_core::{
+    AudioInputDevice, AudioOutputDevice, AudioPipeline, AudioPipelineConfig, CpalDeviceEnumerator,
+    DeviceEnumerator, DeviceId, PipelineMetrics, PipelineState, SuppressorMode,
+};
+use eframe::egui;
+use egui::{Color32, FontData, FontDefinitions, FontFamily, RichText, Stroke, Vec2};
+
+const WINDOW_SCALE: f32 = 1.3;
+const BASE_INITIAL_WINDOW_SIZE: [f32; 2] = [920.0, 560.0];
+const BASE_MINIMUM_WINDOW_SIZE: [f32; 2] = [760.0, 480.0];
+
+fn main() -> eframe::Result {
+    let native_options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size(initial_window_size())
+            .with_min_inner_size(minimum_window_size()),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "ClearLine",
+        native_options,
+        Box::new(|cc| {
+            configure_fonts(&cc.egui_ctx);
+            configure_style(&cc.egui_ctx);
+            Ok(Box::new(ClearLineApp::new()))
+        }),
+    )
+}
+
+fn initial_window_size() -> [f32; 2] {
+    scaled_window_size(BASE_INITIAL_WINDOW_SIZE)
+}
+
+fn minimum_window_size() -> [f32; 2] {
+    scaled_window_size(BASE_MINIMUM_WINDOW_SIZE)
+}
+
+fn scaled_window_size(size: [f32; 2]) -> [f32; 2] {
+    [
+        (size[0] * WINDOW_SCALE).round(),
+        (size[1] * WINDOW_SCALE).round(),
+    ]
+}
+
+struct ClearLineApp {
+    enumerator: CpalDeviceEnumerator,
+    devices: Vec<AudioInputDevice>,
+    output_devices: Vec<AudioOutputDevice>,
+    selected_device_id: Option<DeviceId>,
+    selected_output_device_id: Option<DeviceId>,
+    suppressor_mode: SuppressorModeSelection,
+    selected_tab: AppTab,
+    pipeline: AudioPipeline,
+    input_level: f32,
+    status_message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppTab {
+    Overview,
+    Device,
+    Status,
+}
+
+impl AppTab {
+    const ALL: [AppTab; 3] = [AppTab::Overview, AppTab::Device, AppTab::Status];
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SuppressorModeSelection(SuppressorMode);
+
+impl SuppressorModeSelection {
+    fn value(self) -> SuppressorMode {
+        self.0
+    }
+}
+
+impl ClearLineApp {
+    fn new() -> Self {
+        let mut app = Self {
+            enumerator: CpalDeviceEnumerator,
+            devices: Vec::new(),
+            output_devices: Vec::new(),
+            selected_device_id: None,
+            selected_output_device_id: None,
+            suppressor_mode: SuppressorModeSelection(SuppressorMode::Bypass),
+            selected_tab: AppTab::Overview,
+            pipeline: AudioPipeline::new(),
+            input_level: 0.0,
+            status_message: "正在初始化设备列表".to_owned(),
+        };
+        app.refresh_devices();
+        app
+    }
+
+    fn refresh_devices(&mut self) {
+        let input_result = self.enumerator.input_devices();
+        let output_result = self.enumerator.output_devices();
+
+        match (input_result, output_result) {
+            (Ok(input_devices), Ok(output_devices)) => {
+                self.devices = input_devices;
+                self.output_devices = output_devices;
+                self.ensure_selected_input_device();
+                self.ensure_selected_output_device();
+                self.status_message =
+                    match (self.devices.is_empty(), self.output_devices.is_empty()) {
+                        (true, true) => {
+                            "未找到输入和输出设备。请检查 Windows 音频设备。".to_owned()
+                        }
+                        (true, false) => {
+                            "未找到输入设备。请检查 Windows 麦克风权限和录音设备。".to_owned()
+                        }
+                        (false, true) => "未找到输出设备。请检查 Windows 播放设备。".to_owned(),
+                        (false, false) => format!(
+                            "已找到 {} 个输入设备、{} 个输出设备",
+                            self.devices.len(),
+                            self.output_devices.len()
+                        ),
+                    };
+            }
+            (Err(error), _) => {
+                self.devices.clear();
+                self.selected_device_id = None;
+                self.pipeline.fail(error.to_string());
+                self.status_message = format!("输入设备枚举失败：{error}");
+            }
+            (_, Err(error)) => {
+                self.output_devices.clear();
+                self.selected_output_device_id = None;
+                self.pipeline.fail(error.to_string());
+                self.status_message = format!("输出设备枚举失败：{error}");
+            }
+        }
+    }
+
+    fn ensure_selected_input_device(&mut self) {
+        let current_is_valid = self
+            .selected_device_id
+            .as_ref()
+            .is_some_and(|selected| self.devices.iter().any(|device| device.id() == selected));
+
+        if current_is_valid {
+            return;
+        }
+
+        self.selected_device_id = self
+            .devices
+            .iter()
+            .find(|device| device.is_default())
+            .or_else(|| self.devices.first())
+            .map(|device| device.id().clone());
+    }
+
+    fn ensure_selected_output_device(&mut self) {
+        let current_is_valid = self
+            .selected_output_device_id
+            .as_ref()
+            .is_some_and(|selected| {
+                self.output_devices
+                    .iter()
+                    .any(|device| device.id() == selected)
+            });
+
+        if current_is_valid {
+            return;
+        }
+
+        self.selected_output_device_id = self
+            .output_devices
+            .iter()
+            .find(|device| device.is_default())
+            .or_else(|| self.output_devices.first())
+            .map(|device| device.id().clone());
+    }
+
+    fn selected_device_label(&self) -> String {
+        match self.selected_device() {
+            Some(device) => device_label(device),
+            None => "选择麦克风".to_owned(),
+        }
+    }
+
+    fn selected_device(&self) -> Option<&AudioInputDevice> {
+        let selected = self.selected_device_id.as_ref()?;
+        self.devices.iter().find(|device| device.id() == selected)
+    }
+
+    fn selected_output_device_label(&self) -> String {
+        match self.selected_output_device() {
+            Some(device) => output_device_label(device),
+            None => "选择输出设备".to_owned(),
+        }
+    }
+
+    fn selected_output_device(&self) -> Option<&AudioOutputDevice> {
+        let selected = self.selected_output_device_id.as_ref()?;
+        self.output_devices
+            .iter()
+            .find(|device| device.id() == selected)
+    }
+
+    fn start_pipeline(&mut self) {
+        let Some(device_id) = self.selected_device_id.clone() else {
+            self.pipeline.fail("未选择输入设备");
+            self.status_message = "启动前请先选择麦克风".to_owned();
+            return;
+        };
+        let Some(output_device_id) = self.selected_output_device_id.clone() else {
+            self.pipeline.fail("未选择输出设备");
+            self.status_message = "启动前请先选择输出设备".to_owned();
+            return;
+        };
+
+        let mode = self.suppressor_mode.value();
+        let output_label = self.selected_output_device_label();
+        let config = AudioPipelineConfig::new(device_id, output_device_id, mode);
+        match self.pipeline.start(config) {
+            Ok(()) => {
+                self.input_level = self.pipeline.input_level();
+                self.status_message =
+                    format!("正在使用{}模式输出到 {}", mode_label(mode), output_label);
+            }
+            Err(error) => {
+                self.input_level = 0.0;
+                self.pipeline.fail(error.to_string());
+                self.status_message = format!("启动失败：{error}");
+            }
+        }
+    }
+
+    fn stop_pipeline(&mut self) {
+        self.pipeline.stop();
+        self.input_level = 0.0;
+        self.status_message = "已停止".to_owned();
+    }
+
+    fn sync_pipeline_level(&mut self) {
+        self.input_level = self.pipeline.input_level();
+    }
+}
+
+impl eframe::App for ClearLineApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.sync_pipeline_level();
+        if self.pipeline.state().is_running() {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+
+        egui::Frame::NONE
+            .fill(ios_background())
+            .inner_margin(egui::Margin::symmetric(20, 16))
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            self.header(ui);
+                            ui.add_space(16.0);
+                            self.desktop_content(ui);
+                        });
+                    });
+            });
+    }
+}
+
+impl ClearLineApp {
+    fn desktop_content(&mut self, ui: &mut egui::Ui) {
+        self.tab_bar(ui);
+        ui.add_space(12.0);
+
+        match self.selected_tab {
+            AppTab::Overview => self.overview_tab(ui),
+            AppTab::Device => {
+                self.device_card(ui);
+                ui.add_space(12.0);
+                self.output_device_card(ui);
+                ui.add_space(12.0);
+                self.mode_card(ui);
+            }
+            AppTab::Status => {
+                self.level_card(ui);
+                ui.add_space(12.0);
+                self.buffer_card(ui);
+                ui.add_space(12.0);
+                self.status_card(ui);
+            }
+        }
+    }
+
+    fn tab_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(232, 232, 237))
+            .corner_radius(18)
+            .inner_margin(egui::Margin::same(4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for tab in AppTab::ALL {
+                        let selected = self.selected_tab == tab;
+                        let button = egui::Button::new(
+                            RichText::new(tab_label(tab))
+                                .size(14.0)
+                                .strong()
+                                .color(if selected { Color32::WHITE } else { ios_text() }),
+                        )
+                        .fill(if selected {
+                            ios_blue()
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(15)
+                        .min_size(Vec2::new(116.0, 34.0));
+
+                        if ui.add(button).clicked() {
+                            self.selected_tab = tab;
+                        }
+                    }
+                });
+            });
+    }
+
+    fn overview_tab(&mut self, ui: &mut egui::Ui) {
+        self.summary_card(ui);
+        ui.add_space(12.0);
+        self.realtime_control_card(ui);
+    }
+
+    fn summary_card(&self, ui: &mut egui::Ui) {
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            section_title(
+                ui,
+                "当前配置",
+                "常用信息集中在主页，设备和模式可在设备页调整",
+            );
+            ui.add_space(10.0);
+            info_row(ui, "麦克风", self.selected_device_label());
+            ui.add_space(6.0);
+            info_row(ui, "输出", self.selected_output_device_label());
+            ui.add_space(6.0);
+            info_row(ui, "模式", mode_label(self.suppressor_mode.value()));
+            ui.add_space(6.0);
+            info_row(ui, "状态", pipeline_state_label(self.pipeline.state()));
+        });
+    }
+
+    fn realtime_control_card(&mut self, ui: &mut egui::Ui) {
+        let is_running = self.pipeline.state().is_running();
+        let can_start = can_start_pipeline(
+            self.pipeline.state(),
+            self.selected_device_id.is_some(),
+            self.selected_output_device_id.is_some(),
+        );
+
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            section_title(ui, "实时控制", "查看输入电平，并启动或停止降噪管线");
+            ui.add_space(10.0);
+            ios_progress_bar(ui, self.input_level);
+            ui.add_space(14.0);
+            control_buttons(ui, is_running, can_start, |action| match action {
+                ControlAction::Start => self.start_pipeline(),
+                ControlAction::Stop => self.stop_pipeline(),
+            });
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(self.status_message.as_str())
+                    .size(14.0)
+                    .color(ios_secondary_text()),
+            );
+        });
+    }
+
+    fn header(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("ClearLine")
+                        .size(28.0)
+                        .strong()
+                        .color(ios_text()),
+                );
+                ui.add_space(1.0);
+                ui.label(
+                    RichText::new("本地实时麦克风降噪")
+                        .size(14.0)
+                        .color(ios_secondary_text()),
+                );
+            });
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                state_badge(ui, self.pipeline.state());
+            });
+        });
+    }
+
+    fn device_card(&mut self, ui: &mut egui::Ui) {
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            section_title(ui, "输入麦克风", "选择需要降噪的真实录音设备");
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("input-device-selector")
+                    .width(ui.available_width() - 92.0)
+                    .selected_text(self.selected_device_label())
+                    .show_ui(ui, |ui| {
+                        for device in &self.devices {
+                            ui.selectable_value(
+                                &mut self.selected_device_id,
+                                Some(device.id().clone()),
+                                device_label(device),
+                            );
+                        }
+                    });
+
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("刷新").color(ios_blue()))
+                            .fill(ios_control_fill())
+                            .stroke(Stroke::NONE)
+                            .corner_radius(12)
+                            .min_size(Vec2::new(72.0, 30.0)),
+                    )
+                    .clicked()
+                {
+                    self.refresh_devices();
+                }
+            });
+        });
+    }
+
+    fn output_device_card(&mut self, ui: &mut egui::Ui) {
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            section_title(
+                ui,
+                "输出设备",
+                "选择现有虚拟音频线或播放设备；直通输出会自动适配声道",
+            );
+            ui.add_space(8.0);
+
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("output-device-selector")
+                    .width(ui.available_width() - 92.0)
+                    .selected_text(self.selected_output_device_label())
+                    .show_ui(ui, |ui| {
+                        for device in &self.output_devices {
+                            ui.selectable_value(
+                                &mut self.selected_output_device_id,
+                                Some(device.id().clone()),
+                                output_device_label(device),
+                            );
+                        }
+                    });
+
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("刷新").color(ios_blue()))
+                            .fill(ios_control_fill())
+                            .stroke(Stroke::NONE)
+                            .corner_radius(12)
+                            .min_size(Vec2::new(72.0, 30.0)),
+                    )
+                    .clicked()
+                {
+                    self.refresh_devices();
+                }
+            });
+        });
+    }
+
+    fn mode_card(&mut self, ui: &mut egui::Ui) {
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            section_title(ui, "降噪模式", "先保留直通和占位模式，后续接入真实算法");
+            ui.add_space(10.0);
+
+            ui.horizontal(|ui| {
+                for mode in SuppressorMode::ALL {
+                    let selected = self.suppressor_mode.value() == mode;
+                    let button = egui::Button::new(
+                        RichText::new(mode_label(mode))
+                            .size(14.0)
+                            .color(if selected { Color32::WHITE } else { ios_text() }),
+                    )
+                    .fill(if selected {
+                        ios_blue()
+                    } else {
+                        ios_control_fill()
+                    })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(18)
+                    .min_size(Vec2::new(116.0, 36.0));
+
+                    if ui.add(button).clicked() {
+                        self.suppressor_mode = SuppressorModeSelection(mode);
+                    }
+                }
+            });
+        });
+    }
+
+    fn level_card(&self, ui: &mut egui::Ui) {
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            section_title(ui, "输入电平", "音频流接入后这里会显示实时电平");
+            ui.add_space(10.0);
+
+            ios_progress_bar(ui, self.input_level);
+        });
+    }
+
+    fn buffer_card(&self, ui: &mut egui::Ui) {
+        let metrics = self.pipeline.metrics();
+
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            section_title(
+                ui,
+                "缓冲状态",
+                "用于观察直通输出是否稳定，定位断续和延迟问题",
+            );
+            ui.add_space(10.0);
+            ios_progress_bar(ui, metrics.fill_ratio());
+            ui.add_space(10.0);
+            info_row(ui, "水位", buffer_fill_text(metrics));
+            ui.add_space(6.0);
+            info_row(
+                ui,
+                "健康",
+                buffer_health_label(
+                    metrics.underrun_sample_count(),
+                    metrics.dropped_sample_count(),
+                ),
+            );
+            ui.add_space(6.0);
+            info_row(ui, "欠载样本", metrics.underrun_sample_count().to_string());
+            ui.add_space(6.0);
+            info_row(ui, "溢出丢弃", metrics.dropped_sample_count().to_string());
+        });
+    }
+
+    fn status_card(&self, ui: &mut egui::Ui) {
+        egui::Frame::NONE
+            .fill(Color32::from_rgb(248, 248, 250))
+            .corner_radius(16)
+            .stroke(Stroke::new(1.0, ios_separator()))
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("状态")
+                            .size(13.0)
+                            .strong()
+                            .color(ios_secondary_text()),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {}",
+                            pipeline_state_label(self.pipeline.state()),
+                            self.status_message
+                        ))
+                        .size(14.0)
+                        .color(ios_text()),
+                    );
+                });
+            });
+    }
+}
+
+fn configure_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    if let Some(bytes) = load_first_existing_font(chinese_font_candidates()) {
+        fonts.font_data.insert(
+            "clearline-cjk".to_owned(),
+            Arc::new(FontData::from_owned(bytes)),
+        );
+
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .insert(0, "clearline-cjk".to_owned());
+        }
+    }
+    ctx.set_fonts(fonts);
+}
+
+fn load_first_existing_font(paths: &[&str]) -> Option<Vec<u8>> {
+    paths.iter().find_map(|path| fs::read(path).ok())
+}
+
+fn chinese_font_candidates() -> &'static [&'static str] {
+    &[
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\msyh.ttf",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\simsun.ttc",
+        "/mnt/c/Windows/Fonts/msyh.ttc",
+        "/mnt/c/Windows/Fonts/simhei.ttf",
+        "/mnt/c/Windows/Fonts/simsun.ttc",
+    ]
+}
+
+fn configure_style(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Light);
+    let mut style = (*ctx.style_of(egui::Theme::Light)).clone();
+    style.visuals = egui::Visuals::light();
+    style.visuals.panel_fill = ios_background();
+    style.visuals.window_fill = ios_card();
+    style.visuals.faint_bg_color = ios_control_fill();
+    style.visuals.extreme_bg_color = Color32::WHITE;
+    style.visuals.hyperlink_color = ios_blue();
+    style.visuals.selection.bg_fill = Color32::from_rgb(210, 232, 255);
+    style.visuals.selection.stroke = Stroke::new(1.0, ios_blue());
+    style.visuals.widgets.inactive.corner_radius = 12.into();
+    style.visuals.widgets.hovered.corner_radius = 12.into();
+    style.visuals.widgets.active.corner_radius = 12.into();
+    style.visuals.widgets.inactive.bg_fill = ios_control_fill();
+    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(234, 234, 238);
+    style.visuals.widgets.active.bg_fill = Color32::from_rgb(224, 224, 230);
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, ios_separator());
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(210, 210, 216));
+    style.spacing.item_spacing = Vec2::new(9.0, 6.0);
+    style.spacing.button_padding = Vec2::new(13.0, 7.0);
+    style.spacing.combo_width = 280.0;
+    ctx.set_style_of(egui::Theme::Light, style);
+}
+
+fn card_frame() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(ios_card())
+        .corner_radius(22)
+        .stroke(Stroke::new(1.0, ios_separator()))
+        .inner_margin(egui::Margin::same(14))
+}
+
+fn section_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
+    ui.label(RichText::new(title).size(16.0).strong().color(ios_text()));
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(subtitle)
+            .size(13.0)
+            .color(ios_secondary_text()),
+    );
+}
+
+fn info_row(ui: &mut egui::Ui, label: &str, value: impl AsRef<str>) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(label)
+                .size(13.0)
+                .strong()
+                .color(ios_secondary_text()),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(value.as_ref()).size(14.0).color(ios_text()));
+        });
+    });
+}
+
+fn state_badge(ui: &mut egui::Ui, state: &PipelineState) {
+    let (fill, text) = match state {
+        PipelineState::Running => (Color32::from_rgb(52, 199, 89), "运行中"),
+        PipelineState::Starting => (Color32::from_rgb(255, 149, 0), "启动中"),
+        PipelineState::Error(_) => (ios_red(), "错误"),
+        PipelineState::Stopped => (Color32::from_rgb(229, 229, 234), "已停止"),
+    };
+    let text_color = if matches!(state, PipelineState::Stopped) {
+        ios_secondary_text()
+    } else {
+        Color32::WHITE
+    };
+
+    egui::Frame::NONE
+        .fill(fill)
+        .corner_radius(16)
+        .inner_margin(egui::Margin::symmetric(12, 5))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(13.0).strong().color(text_color));
+        });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlAction {
+    Start,
+    Stop,
+}
+
+fn control_buttons(
+    ui: &mut egui::Ui,
+    is_running: bool,
+    can_start: bool,
+    mut on_action: impl FnMut(ControlAction),
+) {
+    ui.horizontal(|ui| {
+        let start_button = egui::Button::new(
+            RichText::new(if is_running {
+                "运行中"
+            } else {
+                "开始降噪"
+            })
+            .size(16.0)
+            .strong()
+            .color(Color32::WHITE),
+        )
+        .fill(if can_start || is_running {
+            ios_blue()
+        } else {
+            Color32::from_rgb(174, 174, 178)
+        })
+        .stroke(Stroke::NONE)
+        .corner_radius(18)
+        .min_size(Vec2::new(180.0, 42.0));
+
+        if ui.add_enabled(can_start, start_button).clicked() {
+            on_action(ControlAction::Start);
+        }
+
+        let stop_button = egui::Button::new(RichText::new("停止").size(16.0).strong().color(
+            if is_running {
+                ios_red()
+            } else {
+                ios_secondary_text()
+            },
+        ))
+        .fill(Color32::WHITE)
+        .stroke(Stroke::new(1.0, ios_separator()))
+        .corner_radius(18)
+        .min_size(Vec2::new(120.0, 42.0));
+
+        if ui.add_enabled(is_running, stop_button).clicked() {
+            on_action(ControlAction::Stop);
+        }
+    });
+}
+
+fn can_start_pipeline(
+    state: &PipelineState,
+    has_input_device: bool,
+    has_output_device: bool,
+) -> bool {
+    !state.is_running() && has_input_device && has_output_device
+}
+
+fn buffer_fill_text(metrics: PipelineMetrics) -> String {
+    if metrics.capacity_samples() == 0 {
+        "未运行".to_owned()
+    } else {
+        format!(
+            "{} / {}（{:.0}%）",
+            metrics.buffered_samples(),
+            metrics.capacity_samples(),
+            metrics.fill_ratio() * 100.0
+        )
+    }
+}
+
+fn buffer_health_label(underrun_sample_count: u64, dropped_sample_count: u64) -> &'static str {
+    match (underrun_sample_count > 0, dropped_sample_count > 0) {
+        (true, _) => "曾发生欠载",
+        (false, true) => "曾发生溢出",
+        (false, false) => "稳定",
+    }
+}
+
+fn ios_progress_bar(ui: &mut egui::Ui, value: f32) {
+    let desired_size = Vec2::new(ui.available_width(), 12.0);
+    let (rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
+    let radius = 6.0;
+    let fill_width =
+        (rect.width() * value.clamp(0.0, 1.0)).max(if value > 0.0 { 8.0 } else { 0.0 });
+    let fill_rect = egui::Rect::from_min_size(rect.min, Vec2::new(fill_width, rect.height()));
+
+    ui.painter()
+        .rect_filled(rect, radius, Color32::from_rgb(229, 229, 234));
+    if fill_width > 0.0 {
+        ui.painter().rect_filled(fill_rect, radius, ios_blue());
+    }
+}
+
+fn device_label(device: &AudioInputDevice) -> String {
+    if device.is_default() {
+        format!("{}（默认）", device.name())
+    } else {
+        device.name().to_owned()
+    }
+}
+
+fn output_device_label(device: &AudioOutputDevice) -> String {
+    if device.is_default() {
+        format!("{}（默认）", device.name())
+    } else {
+        device.name().to_owned()
+    }
+}
+
+fn mode_label(mode: SuppressorMode) -> &'static str {
+    match mode {
+        SuppressorMode::Bypass => "直通测试",
+        SuppressorMode::LowLatency => "低延迟降噪",
+        SuppressorMode::HighQuality => "高质量降噪",
+    }
+}
+
+fn tab_label(tab: AppTab) -> &'static str {
+    match tab {
+        AppTab::Overview => "主页",
+        AppTab::Device => "设备",
+        AppTab::Status => "状态",
+    }
+}
+
+fn pipeline_state_label(state: &PipelineState) -> String {
+    match state {
+        PipelineState::Stopped => "已停止".to_owned(),
+        PipelineState::Starting => "启动中".to_owned(),
+        PipelineState::Running => "运行中".to_owned(),
+        PipelineState::Error(message) => format!("错误：{message}"),
+    }
+}
+
+fn ios_background() -> Color32 {
+    Color32::from_rgb(242, 242, 247)
+}
+
+fn ios_card() -> Color32 {
+    Color32::WHITE
+}
+
+fn ios_control_fill() -> Color32 {
+    Color32::from_rgb(242, 242, 247)
+}
+
+fn ios_separator() -> Color32 {
+    Color32::from_rgb(224, 224, 230)
+}
+
+fn ios_text() -> Color32 {
+    Color32::from_rgb(28, 28, 30)
+}
+
+fn ios_secondary_text() -> Color32 {
+    Color32::from_rgb(99, 99, 102)
+}
+
+fn ios_blue() -> Color32 {
+    Color32::from_rgb(0, 122, 255)
+}
+
+fn ios_red() -> Color32 {
+    Color32::from_rgb(255, 59, 48)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn localized_mode_labels_are_chinese() {
+        assert_eq!(mode_label(SuppressorMode::Bypass), "直通测试");
+        assert_eq!(mode_label(SuppressorMode::LowLatency), "低延迟降噪");
+        assert_eq!(mode_label(SuppressorMode::HighQuality), "高质量降噪");
+    }
+
+    #[test]
+    fn output_device_label_marks_default_device_in_chinese() {
+        let device = AudioOutputDevice::new("out-1", "VB-CABLE Input", true);
+
+        assert_eq!(output_device_label(&device), "VB-CABLE Input（默认）");
+    }
+
+    #[test]
+    fn localized_pipeline_state_labels_are_chinese() {
+        assert_eq!(pipeline_state_label(&PipelineState::Stopped), "已停止");
+        assert_eq!(pipeline_state_label(&PipelineState::Starting), "启动中");
+        assert_eq!(pipeline_state_label(&PipelineState::Running), "运行中");
+        assert_eq!(
+            pipeline_state_label(&PipelineState::Error("没有输入设备".to_owned())),
+            "错误：没有输入设备"
+        );
+    }
+
+    #[test]
+    fn app_tab_labels_are_chinese() {
+        assert_eq!(tab_label(AppTab::Overview), "主页");
+        assert_eq!(tab_label(AppTab::Device), "设备");
+        assert_eq!(tab_label(AppTab::Status), "状态");
+    }
+
+    #[test]
+    fn window_sizes_are_scaled_for_desktop_layout() {
+        assert_eq!(initial_window_size(), [1196.0, 728.0]);
+        assert_eq!(minimum_window_size(), [988.0, 624.0]);
+    }
+
+    #[test]
+    fn start_button_requires_input_and_output_devices() {
+        assert!(can_start_pipeline(&PipelineState::Stopped, true, true));
+        assert!(!can_start_pipeline(&PipelineState::Stopped, true, false));
+        assert!(!can_start_pipeline(&PipelineState::Stopped, false, true));
+        assert!(!can_start_pipeline(&PipelineState::Running, true, true));
+    }
+
+    #[test]
+    fn buffer_health_labels_are_chinese() {
+        assert_eq!(buffer_health_label(0, 0), "稳定");
+        assert_eq!(buffer_health_label(1, 0), "曾发生欠载");
+        assert_eq!(buffer_health_label(0, 1), "曾发生溢出");
+    }
+}

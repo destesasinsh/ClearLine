@@ -1,0 +1,15 @@
+[workspace]
+members = ["clearline-core", "clearline-app"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.92"
+license = "MIT OR Apache-2.0"
+repository = ""
+
+[workspace.dependencies]
+anyhow = "1.0.103"
+cpal = "0.18.1"
+eframe = { version = "0.35.0", default-features = false }
+thiserror = "2.0.18"

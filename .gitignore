@@ -1,0 +1,8 @@
+target/
+dist/
+.dev/
+.agents/
+skills-lock.json
+*.pdb
+*.exe
+*.log
