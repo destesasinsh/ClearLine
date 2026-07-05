@@ -41,7 +41,7 @@ ClearLine 第一阶段坚持使用现有虚拟音频线 / 虚拟麦克风设备�
 
 当前仓库已把 `HighQualitySuppressor` 从早期占位切换为本地 `adaptive-quality-v1` 后端。该后端按约 20ms 固定帧工作，估计稳定噪声底并平滑输出增益，目标是先提供一个能实际降低稳定底噪、且不会引入大依赖或阻塞音频回调的高质量模式基础。UI 提供统一的 `柔和 / 标准 / 强力` 降噪强度；该强度同时作用于 RNNoise 低延迟后端和 `adaptive-quality-v1` 高质量后端。状态页会显示当前后端、当前强度，并把高质量模式标记为真实降噪后端。
 
-当前已增加 `DeepFilterNetModelBundle` 和 `deepfilternet-onnx-experimental` feature-gated 实验后端入口，用于验证 DeepFilterNet ONNX 模型资源目录和后端选择。模型目录要求包含 `enc.onnx`、`erb_dec.onnx`、`df_dec.onnx`。该入口当前还不执行 DeepFilterNet 音频推理，仍通过现有高质量路径兜底；下一步需要把真实模型加载、推理线程、跨线程缓冲、延迟预算和失败回退接到同一个 `HighQualitySuppressor` 抽象后面。
+当前已增加 `DeepFilterNetModelBundle` 和 `deepfilternet-onnx-experimental` feature-gated 实验后端入口，用于验证 DeepFilterNet ONNX 模型资源目录和后端选择。模型目录要求包含 `enc.onnx`、`erb_dec.onnx`、`df_dec.onnx`。设备页现在可以填写本地模型目录，ClearLine 会即时检查这三个 ONNX 文件是否存在，并在设备页和状态页显示 `未配置模型目录`、`模型包有效` 或缺失文件名。该 UI 配置当前还不会改变音频处理后端，也不会执行 DeepFilterNet 音频推理；下一步需要先把通过校验的目录传入高质量后端配置，再把真实模型加载、推理线程、跨线程缓冲、延迟预算和失败回退接到同一个 `HighQualitySuppressor` 抽象后面。
 
 44.1kHz 真实设备测试当前先保留为后续兼容性项；当前开发环境没有对应设备，不能在本阶段完成实机验证。
 

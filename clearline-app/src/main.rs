@@ -1,11 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use std::{fs, sync::Arc, time::Duration};
+use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use clearline_core::{
     AudioFrameFormat, AudioInputDevice, AudioOutputDevice, AudioPipeline, AudioPipelineConfig,
-    CpalDeviceEnumerator, DeviceEnumerator, DeviceId, PipelineMetrics, PipelineRuntimeInfo,
-    PipelineState, SuppressionStrength, SuppressorMode,
+    ClearLineError, CpalDeviceEnumerator, DeepFilterNetModelBundle, DeviceEnumerator, DeviceId,
+    PipelineMetrics, PipelineRuntimeInfo, PipelineState, SuppressionStrength, SuppressorMode,
 };
 use eframe::egui;
 use egui::{Color32, FontData, FontDefinitions, FontFamily, RichText, Stroke, Vec2};
@@ -57,6 +57,7 @@ struct ClearLineApp {
     suppressor_mode: SuppressorModeSelection,
     suppression_strength: SuppressionStrength,
     wind_noise_reduction_enabled: bool,
+    deepfilter_model_dir: String,
     selected_tab: AppTab,
     pipeline: AudioPipeline,
     input_level: f32,
@@ -105,6 +106,7 @@ impl ClearLineApp {
             suppressor_mode: SuppressorModeSelection(default_suppressor_mode()),
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
+            deepfilter_model_dir: String::new(),
             selected_tab: default_app_tab(),
             pipeline: AudioPipeline::new(),
             input_level: 0.0,
@@ -570,6 +572,45 @@ impl ClearLineApp {
                     .color(ios_secondary_text()),
                 );
             });
+
+            ui.add_space(14.0);
+            ui.separator();
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("DeepFilterNet 模型目录")
+                    .size(13.0)
+                    .strong()
+                    .color(ios_secondary_text()),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("可选配置：当前只校验 ONNX 模型包，不启用真实推理")
+                    .size(13.0)
+                    .color(ios_secondary_text()),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let edit_width = (ui.available_width() - 82.0).max(240.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.deepfilter_model_dir)
+                        .hint_text(r"C:\Models\DeepFilterNet")
+                        .desired_width(edit_width),
+                );
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new("清空").color(ios_blue()))
+                            .fill(ios_control_fill())
+                            .stroke(Stroke::NONE)
+                            .corner_radius(12)
+                            .min_size(Vec2::new(64.0, 30.0)),
+                    )
+                    .clicked()
+                {
+                    self.deepfilter_model_dir.clear();
+                }
+            });
+            ui.add_space(6.0);
+            deepfilter_model_status_pill(ui, &self.deepfilter_model_dir);
         });
     }
 
@@ -638,6 +679,12 @@ impl ClearLineApp {
             info_row(ui, "强度", suppression_strength_label(runtime_info));
             ui.add_space(6.0);
             info_row(ui, "抗风噪", wind_reduction_runtime_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(
+                ui,
+                "DeepFilterNet",
+                deepfilter_model_status_label(&self.deepfilter_model_dir),
+            );
             ui.add_space(6.0);
             info_row(ui, "版本", build_info_label(BuildInfo::current()));
             ui.add_space(6.0);
@@ -999,6 +1046,70 @@ fn wind_reduction_runtime_label(runtime_info: Option<&PipelineRuntimeInfo>) -> S
         .unwrap_or_else(|| "未连接音频流".to_owned())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DeepFilterModelUiStatus {
+    NotConfigured,
+    Valid,
+    MissingAsset(String),
+    Invalid(String),
+}
+
+fn deepfilter_model_status(path: &str) -> DeepFilterModelUiStatus {
+    let path = path.trim();
+    if path.is_empty() {
+        return DeepFilterModelUiStatus::NotConfigured;
+    }
+
+    match DeepFilterNetModelBundle::from_dir(path) {
+        Ok(_) => DeepFilterModelUiStatus::Valid,
+        Err(ClearLineError::ModelAssetMissing { path }) => {
+            DeepFilterModelUiStatus::MissingAsset(model_asset_filename(&path))
+        }
+        Err(error) => DeepFilterModelUiStatus::Invalid(error.to_string()),
+    }
+}
+
+fn deepfilter_model_status_label(path: &str) -> String {
+    match deepfilter_model_status(path) {
+        DeepFilterModelUiStatus::NotConfigured => "未配置模型目录".to_owned(),
+        DeepFilterModelUiStatus::Valid => "模型包有效：3 个 ONNX 文件已找到".to_owned(),
+        DeepFilterModelUiStatus::MissingAsset(filename) => format!("缺少模型文件：{filename}"),
+        DeepFilterModelUiStatus::Invalid(message) => format!("模型目录无效：{message}"),
+    }
+}
+
+fn model_asset_filename(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|filename| filename.to_str())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn deepfilter_model_status_pill(ui: &mut egui::Ui, path: &str) {
+    let status = deepfilter_model_status(path);
+    let (fill, text_color) = match status {
+        DeepFilterModelUiStatus::NotConfigured => (ios_control_fill(), ios_secondary_text()),
+        DeepFilterModelUiStatus::Valid => (Color32::from_rgb(225, 247, 232), ios_green()),
+        DeepFilterModelUiStatus::MissingAsset(_) | DeepFilterModelUiStatus::Invalid(_) => {
+            (Color32::from_rgb(255, 235, 234), ios_red())
+        }
+    };
+
+    egui::Frame::NONE
+        .fill(fill)
+        .corner_radius(13)
+        .inner_margin(egui::Margin::symmetric(10, 5))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(deepfilter_model_status_label(path))
+                    .size(13.0)
+                    .strong()
+                    .color(text_color),
+            );
+        });
+}
+
 fn backend_name_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
     runtime_info
         .map(|info| info.suppressor().backend_name().to_owned())
@@ -1177,6 +1288,10 @@ fn ios_blue() -> Color32 {
 
 fn ios_red() -> Color32 {
     Color32::from_rgb(255, 59, 48)
+}
+
+fn ios_green() -> Color32 {
+    Color32::from_rgb(52, 199, 89)
 }
 
 #[cfg(test)]
@@ -1407,5 +1522,50 @@ mod tests {
         let info = BuildInfo::new("0.1.0", "debug", "");
 
         assert_eq!(build_info_label(info), "v0.1.0 · debug · unknown");
+    }
+
+    #[test]
+    fn deepfilter_model_status_is_not_configured_for_empty_path() {
+        assert_eq!(deepfilter_model_status_label(""), "未配置模型目录");
+        assert_eq!(deepfilter_model_status_label("   "), "未配置模型目录");
+    }
+
+    #[test]
+    fn deepfilter_model_status_accepts_required_onnx_bundle() {
+        let model_dir = unique_temp_model_dir("app-deepfilter-valid");
+        std::fs::write(model_dir.join("enc.onnx"), []).unwrap();
+        std::fs::write(model_dir.join("erb_dec.onnx"), []).unwrap();
+        std::fs::write(model_dir.join("df_dec.onnx"), []).unwrap();
+
+        assert_eq!(
+            deepfilter_model_status_label(model_dir.to_str().unwrap()),
+            "模型包有效：3 个 ONNX 文件已找到"
+        );
+    }
+
+    #[test]
+    fn deepfilter_model_status_reports_missing_asset_filename() {
+        let model_dir = unique_temp_model_dir("app-deepfilter-missing");
+        std::fs::write(model_dir.join("enc.onnx"), []).unwrap();
+        std::fs::write(model_dir.join("erb_dec.onnx"), []).unwrap();
+
+        assert_eq!(
+            deepfilter_model_status_label(model_dir.to_str().unwrap()),
+            "缺少模型文件：df_dec.onnx"
+        );
+    }
+
+    fn unique_temp_model_dir(prefix: &str) -> std::path::PathBuf {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!(
+            "clearline-{prefix}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 }
