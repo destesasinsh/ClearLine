@@ -10,7 +10,9 @@ use crate::device::DeviceId;
 use crate::preprocess::{WindNoiseConfig, WindNoiseReducer};
 #[cfg(windows)]
 use crate::suppressor::create_suppressor;
-use crate::suppressor::{AudioFrameFormat, SuppressorMode, SuppressorRuntimeInfo};
+use crate::suppressor::{
+    AudioFrameFormat, SuppressionStrength, SuppressorMode, SuppressorRuntimeInfo,
+};
 use crate::{ClearLineError, ClearLineResult};
 
 #[cfg(windows)]
@@ -387,6 +389,7 @@ pub struct AudioPipelineConfig {
     input_device_id: DeviceId,
     output_device_id: DeviceId,
     suppressor_mode: SuppressorMode,
+    suppression_strength: SuppressionStrength,
     wind_noise_reduction_enabled: bool,
 }
 
@@ -400,6 +403,7 @@ impl AudioPipelineConfig {
             input_device_id,
             output_device_id,
             suppressor_mode,
+            suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
         }
     }
@@ -414,6 +418,15 @@ impl AudioPipelineConfig {
 
     pub fn suppressor_mode(&self) -> SuppressorMode {
         self.suppressor_mode
+    }
+
+    pub fn suppression_strength(&self) -> SuppressionStrength {
+        self.suppression_strength
+    }
+
+    pub fn with_suppression_strength(mut self, strength: SuppressionStrength) -> Self {
+        self.suppression_strength = strength;
+        self
     }
 
     pub fn with_wind_noise_reduction(mut self, enabled: bool) -> Self {
@@ -591,6 +604,7 @@ impl AudioPipeline {
                 input_stream_format.sample_rate_hz,
                 input_stream_format.channels,
             ),
+            config.suppression_strength(),
         );
         let runtime_info = PipelineRuntimeInfo::new(
             AudioFrameFormat::new(
@@ -965,7 +979,9 @@ where
 mod tests {
     use super::*;
     use crate::device::DeviceId;
-    use crate::suppressor::{AudioFrameFormat, SuppressorMode, SuppressorRuntimeInfo};
+    use crate::suppressor::{
+        AudioFrameFormat, SuppressionStrength, SuppressorMode, SuppressorRuntimeInfo,
+    };
 
     #[test]
     fn pipeline_starts_and_stops_with_selected_config() {
@@ -1194,6 +1210,21 @@ mod tests {
         let config = config.with_wind_noise_reduction(true);
 
         assert!(config.wind_noise_reduction_enabled());
+    }
+
+    #[test]
+    fn pipeline_config_tracks_suppression_strength() {
+        let config = AudioPipelineConfig::new(
+            DeviceId::new("mic-1"),
+            DeviceId::new("out-1"),
+            SuppressorMode::HighQuality,
+        );
+
+        assert_eq!(config.suppression_strength(), SuppressionStrength::Balanced);
+
+        let config = config.with_suppression_strength(SuppressionStrength::Strong);
+
+        assert_eq!(config.suppression_strength(), SuppressionStrength::Strong);
     }
 
     #[test]

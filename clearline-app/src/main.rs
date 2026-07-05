@@ -5,7 +5,7 @@ use std::{fs, sync::Arc, time::Duration};
 use clearline_core::{
     AudioFrameFormat, AudioInputDevice, AudioOutputDevice, AudioPipeline, AudioPipelineConfig,
     CpalDeviceEnumerator, DeviceEnumerator, DeviceId, PipelineMetrics, PipelineRuntimeInfo,
-    PipelineState, SuppressorMode,
+    PipelineState, SuppressionStrength, SuppressorMode,
 };
 use eframe::egui;
 use egui::{Color32, FontData, FontDefinitions, FontFamily, RichText, Stroke, Vec2};
@@ -55,6 +55,7 @@ struct ClearLineApp {
     selected_device_id: Option<DeviceId>,
     selected_output_device_id: Option<DeviceId>,
     suppressor_mode: SuppressorModeSelection,
+    suppression_strength: SuppressionStrength,
     wind_noise_reduction_enabled: bool,
     selected_tab: AppTab,
     pipeline: AudioPipeline,
@@ -91,6 +92,7 @@ impl ClearLineApp {
             selected_device_id: None,
             selected_output_device_id: None,
             suppressor_mode: SuppressorModeSelection(SuppressorMode::Bypass),
+            suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
             selected_tab: AppTab::Overview,
             pipeline: AudioPipeline::new(),
@@ -223,6 +225,7 @@ impl ClearLineApp {
         let mode = self.suppressor_mode.value();
         let output_label = self.selected_output_device_label();
         let config = AudioPipelineConfig::new(device_id, output_device_id, mode)
+            .with_suppression_strength(self.suppression_strength)
             .with_wind_noise_reduction(self.wind_noise_reduction_enabled);
         match self.pipeline.start(config) {
             Ok(()) => {
@@ -362,6 +365,12 @@ impl ClearLineApp {
             info_row(ui, "输出", self.selected_output_device_label());
             ui.add_space(6.0);
             info_row(ui, "模式", mode_label(self.suppressor_mode.value()));
+            ui.add_space(6.0);
+            info_row(
+                ui,
+                "强度",
+                selected_strength_label(self.suppression_strength),
+            );
             ui.add_space(6.0);
             info_row(
                 ui,
@@ -546,6 +555,45 @@ impl ClearLineApp {
             ui.add_space(12.0);
             let is_running = self.pipeline.state().is_running();
             ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("高质量强度")
+                        .size(13.0)
+                        .strong()
+                        .color(ios_secondary_text()),
+                );
+                for strength in SuppressionStrength::ALL {
+                    let selected = self.suppression_strength == strength;
+                    let button = egui::Button::new(
+                        RichText::new(strength_button_label(strength))
+                            .size(14.0)
+                            .color(if selected { Color32::WHITE } else { ios_text() }),
+                    )
+                    .fill(if selected {
+                        ios_blue()
+                    } else {
+                        ios_control_fill()
+                    })
+                    .stroke(Stroke::NONE)
+                    .corner_radius(18)
+                    .min_size(Vec2::new(82.0, 34.0));
+
+                    if ui.add_enabled(!is_running, button).clicked() {
+                        self.suppression_strength = strength;
+                    }
+                }
+                ui.label(
+                    RichText::new(if is_running {
+                        "运行中需停止后修改"
+                    } else {
+                        "仅影响高质量降噪"
+                    })
+                    .size(13.0)
+                    .color(ios_secondary_text()),
+                );
+            });
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
                 let selected = self.wind_noise_reduction_enabled;
                 let button = egui::Button::new(
                     RichText::new(wind_reduction_config_label(selected))
@@ -639,6 +687,8 @@ impl ClearLineApp {
             info_row(ui, "后端", backend_name_label(runtime_info));
             ui.add_space(6.0);
             info_row(ui, "降噪", noise_suppression_status_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(ui, "强度", suppression_strength_label(runtime_info));
             ui.add_space(6.0);
             info_row(ui, "抗风噪", wind_reduction_runtime_label(runtime_info));
             ui.add_space(6.0);
@@ -1124,6 +1174,34 @@ fn mode_label(mode: SuppressorMode) -> &'static str {
     }
 }
 
+fn selected_strength_label(strength: SuppressionStrength) -> &'static str {
+    strength_button_label(strength)
+}
+
+fn strength_button_label(strength: SuppressionStrength) -> &'static str {
+    match strength {
+        SuppressionStrength::Gentle => "柔和",
+        SuppressionStrength::Balanced => "标准",
+        SuppressionStrength::Strong => "强力",
+    }
+}
+
+fn suppression_strength_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    let Some(info) = runtime_info else {
+        return "未连接音频流".to_owned();
+    };
+
+    if info.suppressor().mode() != SuppressorMode::HighQuality {
+        return "不适用".to_owned();
+    }
+
+    info.suppressor()
+        .strength()
+        .map(selected_strength_label)
+        .unwrap_or("标准")
+        .to_owned()
+}
+
 fn tab_label(tab: AppTab) -> &'static str {
     match tab {
         AppTab::Overview => "主页",
@@ -1297,12 +1375,26 @@ mod tests {
                 "adaptive-quality-v1",
                 960,
                 true,
-            ),
+            )
+            .with_strength(clearline_core::SuppressionStrength::Strong),
         );
 
         assert_eq!(
             noise_suppression_status_label(Some(&info)),
             "高质量降噪已启用"
+        );
+        assert_eq!(suppression_strength_label(Some(&info)), "强力");
+        assert_eq!(
+            strength_button_label(clearline_core::SuppressionStrength::Gentle),
+            "柔和"
+        );
+        assert_eq!(
+            strength_button_label(clearline_core::SuppressionStrength::Balanced),
+            "标准"
+        );
+        assert_eq!(
+            strength_button_label(clearline_core::SuppressionStrength::Strong),
+            "强力"
         );
     }
 

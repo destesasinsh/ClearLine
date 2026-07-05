@@ -33,6 +33,27 @@ impl fmt::Display for SuppressorMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SuppressionStrength {
+    Gentle,
+    Balanced,
+    Strong,
+}
+
+impl SuppressionStrength {
+    pub const ALL: [SuppressionStrength; 3] = [
+        SuppressionStrength::Gentle,
+        SuppressionStrength::Balanced,
+        SuppressionStrength::Strong,
+    ];
+}
+
+impl Default for SuppressionStrength {
+    fn default() -> Self {
+        Self::Balanced
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AudioFrameFormat {
     sample_rate_hz: u32,
     channels: u16,
@@ -79,6 +100,7 @@ pub struct SuppressorRuntimeInfo {
     backend_name: &'static str,
     frame_size_samples: usize,
     is_real_noise_suppression: bool,
+    strength: Option<SuppressionStrength>,
 }
 
 impl SuppressorRuntimeInfo {
@@ -93,6 +115,7 @@ impl SuppressorRuntimeInfo {
             backend_name,
             frame_size_samples,
             is_real_noise_suppression,
+            strength: None,
         }
     }
 
@@ -110,6 +133,15 @@ impl SuppressorRuntimeInfo {
 
     pub fn is_real_noise_suppression(self) -> bool {
         self.is_real_noise_suppression
+    }
+
+    pub fn with_strength(mut self, strength: SuppressionStrength) -> Self {
+        self.strength = Some(strength);
+        self
+    }
+
+    pub fn strength(self) -> Option<SuppressionStrength> {
+        self.strength
     }
 }
 
@@ -381,6 +413,7 @@ impl fmt::Debug for NnnoiselessBackend {
 #[derive(Debug, Clone)]
 pub struct HighQualitySuppressor {
     format: AudioFrameFormat,
+    strength: SuppressionStrength,
     chunker: FrameChunker,
     backend: AdaptiveHighQualityBackend,
     frame_input: Vec<f32>,
@@ -390,11 +423,16 @@ pub struct HighQualitySuppressor {
 
 impl HighQualitySuppressor {
     pub fn new(format: AudioFrameFormat) -> Self {
+        Self::new_with_strength(format, SuppressionStrength::default())
+    }
+
+    pub fn new_with_strength(format: AudioFrameFormat, strength: SuppressionStrength) -> Self {
         let frame_size_samples = high_quality_frame_size_samples(format);
         Self {
             format,
+            strength,
             chunker: FrameChunker::new(frame_size_samples),
-            backend: AdaptiveHighQualityBackend::new(format.channels()),
+            backend: AdaptiveHighQualityBackend::new(format.channels(), strength),
             frame_input: vec![0.0; frame_size_samples],
             frame_output: vec![0.0; frame_size_samples],
             pending_output: VecDeque::with_capacity(frame_size_samples * 2),
@@ -426,6 +464,7 @@ impl NoiseSuppressor for HighQualitySuppressor {
             self.frame_size_samples(),
             self.backend.is_real_noise_suppression(),
         )
+        .with_strength(self.strength)
     }
 
     fn process(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
@@ -463,20 +502,23 @@ impl NoiseSuppressor for HighQualitySuppressor {
 #[derive(Debug, Clone)]
 struct AdaptiveHighQualityBackend {
     channels: usize,
+    strength: SuppressionStrength,
+    params: AdaptiveHighQualityParams,
     noise_floor: f32,
     gain: f32,
     initialized: bool,
 }
 
 impl AdaptiveHighQualityBackend {
-    const MIN_GAIN: f32 = 0.18;
     const MIN_NOISE_FLOOR: f32 = 0.000_1;
-    const INITIAL_NOISE_FLOOR_CAP: f32 = 0.03;
 
-    fn new(channels: u16) -> Self {
+    fn new(channels: u16, strength: SuppressionStrength) -> Self {
+        let params = AdaptiveHighQualityParams::for_strength(strength);
         Self {
             channels: usize::from(channels.max(1)),
-            noise_floor: Self::INITIAL_NOISE_FLOOR_CAP,
+            strength,
+            params,
+            noise_floor: params.initial_noise_floor_cap,
             gain: 1.0,
             initialized: false,
         }
@@ -526,7 +568,7 @@ impl AdaptiveHighQualityBackend {
     fn update_noise_floor(&mut self, level: f32) {
         if !self.initialized {
             self.noise_floor = level
-                .min(Self::INITIAL_NOISE_FLOOR_CAP)
+                .min(self.params.initial_noise_floor_cap)
                 .max(Self::MIN_NOISE_FLOOR);
             self.initialized = true;
             return;
@@ -545,23 +587,63 @@ impl AdaptiveHighQualityBackend {
 
     fn target_gain(&self, level: f32) -> f32 {
         let snr = level / self.noise_floor.max(Self::MIN_NOISE_FLOOR);
-        let speech_presence = smoothstep(1.35, 3.5, snr);
-        Self::MIN_GAIN + (1.0 - Self::MIN_GAIN) * speech_presence
+        let speech_presence = smoothstep(
+            self.params.speech_presence_start,
+            self.params.speech_presence_full,
+            snr,
+        );
+        self.params.min_gain + (1.0 - self.params.min_gain) * speech_presence
     }
 
     fn reset(&mut self) {
-        *self = Self::new(self.channels as u16);
+        *self = Self::new(self.channels as u16, self.strength);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AdaptiveHighQualityParams {
+    min_gain: f32,
+    initial_noise_floor_cap: f32,
+    speech_presence_start: f32,
+    speech_presence_full: f32,
+}
+
+impl AdaptiveHighQualityParams {
+    fn for_strength(strength: SuppressionStrength) -> Self {
+        match strength {
+            SuppressionStrength::Gentle => Self {
+                min_gain: 0.35,
+                initial_noise_floor_cap: 0.025,
+                speech_presence_start: 1.15,
+                speech_presence_full: 2.4,
+            },
+            SuppressionStrength::Balanced => Self {
+                min_gain: 0.18,
+                initial_noise_floor_cap: 0.03,
+                speech_presence_start: 1.35,
+                speech_presence_full: 3.5,
+            },
+            SuppressionStrength::Strong => Self {
+                min_gain: 0.08,
+                initial_noise_floor_cap: 0.035,
+                speech_presence_start: 1.8,
+                speech_presence_full: 4.5,
+            },
+        }
     }
 }
 
 pub fn create_suppressor(
     mode: SuppressorMode,
     format: AudioFrameFormat,
+    strength: SuppressionStrength,
 ) -> Box<dyn NoiseSuppressor> {
     match mode {
         SuppressorMode::Bypass => Box::new(BypassSuppressor::new(format)),
         SuppressorMode::LowLatency => Box::new(LowLatencySuppressor::new(format)),
-        SuppressorMode::HighQuality => Box::new(HighQualitySuppressor::new(format)),
+        SuppressorMode::HighQuality => {
+            Box::new(HighQualitySuppressor::new_with_strength(format, strength))
+        }
     }
 }
 
@@ -735,6 +817,36 @@ mod tests {
         assert!(
             speech_average > 0.35,
             "expected speech-like input to be preserved, got average {speech_average}"
+        );
+    }
+
+    #[test]
+    fn high_quality_strength_changes_noise_attenuation() {
+        let noise = vec![0.02; 20];
+        let mut gentle = HighQualitySuppressor::new_with_strength(
+            AudioFrameFormat::new(1_000, 1),
+            SuppressionStrength::Gentle,
+        );
+        let mut strong = HighQualitySuppressor::new_with_strength(
+            AudioFrameFormat::new(1_000, 1),
+            SuppressionStrength::Strong,
+        );
+        let mut gentle_output = vec![0.0; 20];
+        let mut strong_output = vec![0.0; 20];
+
+        gentle.process(&noise, &mut gentle_output).unwrap();
+        strong.process(&noise, &mut strong_output).unwrap();
+
+        let average_abs = |samples: &[f32]| {
+            samples.iter().map(|sample| sample.abs()).sum::<f32>() / samples.len() as f32
+        };
+        assert!(
+            average_abs(&strong_output) < average_abs(&gentle_output),
+            "strong strength should attenuate stable noise more than gentle strength"
+        );
+        assert_eq!(
+            strong.runtime_info().strength(),
+            Some(SuppressionStrength::Strong)
         );
     }
 

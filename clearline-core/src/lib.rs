@@ -16,7 +16,8 @@ pub use pipeline::{
 pub use preprocess::{WindNoiseConfig, WindNoiseReducer};
 pub use suppressor::{
     create_suppressor, AudioFrameFormat, BypassSuppressor, HighQualitySuppressor,
-    LowLatencySuppressor, NoiseSuppressor, SuppressorMode, SuppressorRuntimeInfo,
+    LowLatencySuppressor, NoiseSuppressor, SuppressionStrength, SuppressorMode,
+    SuppressorRuntimeInfo,
 };
 
 use thiserror::Error;
