@@ -66,9 +66,51 @@ pub trait NoiseSuppressor: Send {
 
     fn format(&self) -> AudioFrameFormat;
 
+    fn runtime_info(&self) -> SuppressorRuntimeInfo;
+
     fn process(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()>;
 
     fn reset(&mut self) {}
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SuppressorRuntimeInfo {
+    mode: SuppressorMode,
+    backend_name: &'static str,
+    frame_size_samples: usize,
+    is_real_noise_suppression: bool,
+}
+
+impl SuppressorRuntimeInfo {
+    pub fn new(
+        mode: SuppressorMode,
+        backend_name: &'static str,
+        frame_size_samples: usize,
+        is_real_noise_suppression: bool,
+    ) -> Self {
+        Self {
+            mode,
+            backend_name,
+            frame_size_samples,
+            is_real_noise_suppression,
+        }
+    }
+
+    pub fn mode(self) -> SuppressorMode {
+        self.mode
+    }
+
+    pub fn backend_name(self) -> &'static str {
+        self.backend_name
+    }
+
+    pub fn frame_size_samples(self) -> usize {
+        self.frame_size_samples
+    }
+
+    pub fn is_real_noise_suppression(self) -> bool {
+        self.is_real_noise_suppression
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +131,10 @@ impl NoiseSuppressor for BypassSuppressor {
 
     fn format(&self) -> AudioFrameFormat {
         self.format
+    }
+
+    fn runtime_info(&self) -> SuppressorRuntimeInfo {
+        SuppressorRuntimeInfo::new(self.mode(), "bypass-placeholder", 0, false)
     }
 
     fn process(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
@@ -135,6 +181,15 @@ impl NoiseSuppressor for LowLatencySuppressor {
 
     fn format(&self) -> AudioFrameFormat {
         self.format
+    }
+
+    fn runtime_info(&self) -> SuppressorRuntimeInfo {
+        SuppressorRuntimeInfo::new(
+            self.mode(),
+            self.backend.name(),
+            self.frame_size_samples(),
+            self.backend.is_real_noise_suppression(),
+        )
     }
 
     fn process(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
@@ -193,6 +248,14 @@ impl LowLatencyBackend {
             #[cfg(feature = "rnnoise")]
             Self::Nnnoiseless(_) => "nnnoiseless-rnnoise",
             Self::Passthrough => "bypass-placeholder",
+        }
+    }
+
+    fn is_real_noise_suppression(&self) -> bool {
+        match self {
+            #[cfg(feature = "rnnoise")]
+            Self::Nnnoiseless(_) => true,
+            Self::Passthrough => false,
         }
     }
 
@@ -335,6 +398,10 @@ impl NoiseSuppressor for HighQualitySuppressor {
         self.format
     }
 
+    fn runtime_info(&self) -> SuppressorRuntimeInfo {
+        SuppressorRuntimeInfo::new(self.mode(), self.backend_name(), 0, false)
+    }
+
     fn process(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
         // TODO: Replace with a DeepFilterNet or DeepFilterNet-like high-quality backend.
         copy_samples(input, output)
@@ -458,6 +525,17 @@ mod tests {
         assert_eq!(output, [0.0, 0.0]);
     }
 
+    #[test]
+    fn low_latency_runtime_info_reports_backend_frame_and_effective_status() {
+        let suppressor = LowLatencySuppressor::new(AudioFrameFormat::new(400, 1));
+        let info = suppressor.runtime_info();
+
+        assert_eq!(info.mode(), SuppressorMode::LowLatency);
+        assert_eq!(info.backend_name(), "bypass-placeholder");
+        assert_eq!(info.frame_size_samples(), 4);
+        assert!(!info.is_real_noise_suppression());
+    }
+
     #[cfg(feature = "rnnoise")]
     #[test]
     fn rnnoise_backend_is_selected_for_native_48k_mono_frames() {
@@ -465,6 +543,17 @@ mod tests {
 
         assert_eq!(suppressor.frame_size_samples(), 480);
         assert_eq!(suppressor.backend_name(), "nnnoiseless-rnnoise");
+    }
+
+    #[cfg(feature = "rnnoise")]
+    #[test]
+    fn rnnoise_runtime_info_marks_real_backend() {
+        let suppressor = LowLatencySuppressor::new(AudioFrameFormat::new(48_000, 1));
+        let info = suppressor.runtime_info();
+
+        assert_eq!(info.backend_name(), "nnnoiseless-rnnoise");
+        assert_eq!(info.frame_size_samples(), 480);
+        assert!(info.is_real_noise_suppression());
     }
 
     #[cfg(feature = "rnnoise")]

@@ -3,8 +3,9 @@
 use std::{fs, sync::Arc, time::Duration};
 
 use clearline_core::{
-    AudioInputDevice, AudioOutputDevice, AudioPipeline, AudioPipelineConfig, CpalDeviceEnumerator,
-    DeviceEnumerator, DeviceId, PipelineMetrics, PipelineState, SuppressorMode,
+    AudioFrameFormat, AudioInputDevice, AudioOutputDevice, AudioPipeline, AudioPipelineConfig,
+    CpalDeviceEnumerator, DeviceEnumerator, DeviceId, PipelineMetrics, PipelineRuntimeInfo,
+    PipelineState, SuppressorMode,
 };
 use eframe::egui;
 use egui::{Color32, FontData, FontDefinitions, FontFamily, RichText, Stroke, Vec2};
@@ -285,13 +286,25 @@ impl ClearLineApp {
                 self.mode_card(ui);
             }
             AppTab::Status => {
+                self.status_tab(ui);
+            }
+        }
+    }
+
+    fn status_tab(&self, ui: &mut egui::Ui) {
+        ui.columns(2, |columns| {
+            columns[0].vertical(|ui| {
                 self.level_card(ui);
                 ui.add_space(12.0);
+                self.processing_card(ui);
+            });
+
+            columns[1].vertical(|ui| {
                 self.buffer_card(ui);
                 ui.add_space(12.0);
                 self.status_card(ui);
-            }
-        }
+            });
+        });
     }
 
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
@@ -548,6 +561,29 @@ impl ClearLineApp {
         });
     }
 
+    fn processing_card(&self, ui: &mut egui::Ui) {
+        let runtime_info = self.pipeline.runtime_info();
+
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            section_title(
+                ui,
+                "处理链路",
+                "确认当前算法后端、格式和 RNNoise 是否真正生效",
+            );
+            ui.add_space(10.0);
+            info_row(ui, "后端", backend_name_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(ui, "降噪", noise_suppression_status_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(ui, "输入格式", input_format_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(ui, "输出格式", output_format_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(ui, "帧大小", frame_size_label(runtime_info));
+        });
+    }
+
     fn status_card(&self, ui: &mut egui::Ui) {
         egui::Frame::NONE
             .fill(Color32::from_rgb(248, 248, 250))
@@ -774,6 +810,69 @@ fn buffer_health_label(underrun_sample_count: u64, dropped_sample_count: u64) ->
     }
 }
 
+fn backend_name_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    runtime_info
+        .map(|info| info.suppressor().backend_name().to_owned())
+        .unwrap_or_else(|| "未连接音频流".to_owned())
+}
+
+fn noise_suppression_status_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    let Some(info) = runtime_info else {
+        return "未连接音频流".to_owned();
+    };
+
+    let suppressor = info.suppressor();
+    if suppressor.is_real_noise_suppression() {
+        return match suppressor.backend_name() {
+            "nnnoiseless-rnnoise" => "RNNoise 已启用".to_owned(),
+            backend => format!("{backend} 已启用"),
+        };
+    }
+
+    match suppressor.mode() {
+        SuppressorMode::Bypass => "直通测试".to_owned(),
+        SuppressorMode::LowLatency => "格式不兼容，已回退直通".to_owned(),
+        SuppressorMode::HighQuality => "高质量占位，当前直通".to_owned(),
+    }
+}
+
+fn input_format_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    runtime_info
+        .map(|info| runtime_format_label(info.input_format()))
+        .unwrap_or_else(|| "未连接音频流".to_owned())
+}
+
+fn output_format_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    runtime_info
+        .map(|info| runtime_format_label(info.output_format()))
+        .unwrap_or_else(|| "未连接音频流".to_owned())
+}
+
+fn runtime_format_label(format: AudioFrameFormat) -> String {
+    format!(
+        "{} Hz / {}",
+        format.sample_rate_hz(),
+        channel_count_label(format.channels())
+    )
+}
+
+fn channel_count_label(channels: u16) -> String {
+    format!("{} 声道", channels.max(1))
+}
+
+fn frame_size_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    let Some(info) = runtime_info else {
+        return "未连接音频流".to_owned();
+    };
+
+    let frame_size_samples = info.suppressor().frame_size_samples();
+    if frame_size_samples == 0 {
+        "无固定帧".to_owned()
+    } else {
+        format!("{frame_size_samples} samples")
+    }
+}
+
 fn ios_progress_bar(ui: &mut egui::Ui, value: f32) {
     let desired_size = Vec2::new(ui.available_width(), 12.0);
     let (rect, _) = ui.allocate_exact_size(desired_size, egui::Sense::hover());
@@ -917,5 +1016,30 @@ mod tests {
         assert_eq!(buffer_health_label(0, 0), "稳定");
         assert_eq!(buffer_health_label(1, 0), "曾发生欠载");
         assert_eq!(buffer_health_label(0, 1), "曾发生溢出");
+    }
+
+    #[test]
+    fn processing_status_labels_are_chinese() {
+        let info = PipelineRuntimeInfo::new(
+            clearline_core::AudioFrameFormat::new(48_000, 1),
+            clearline_core::AudioFrameFormat::new(48_000, 2),
+            clearline_core::SuppressorRuntimeInfo::new(
+                SuppressorMode::LowLatency,
+                "nnnoiseless-rnnoise",
+                480,
+                true,
+            ),
+        );
+
+        assert_eq!(
+            noise_suppression_status_label(Some(&info)),
+            "RNNoise 已启用"
+        );
+        assert_eq!(
+            runtime_format_label(info.input_format()),
+            "48000 Hz / 1 声道"
+        );
+        assert_eq!(frame_size_label(Some(&info)), "480 samples");
+        assert_eq!(noise_suppression_status_label(None), "未连接音频流");
     }
 }

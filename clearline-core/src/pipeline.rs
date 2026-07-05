@@ -6,9 +6,9 @@ use std::sync::{
 use std::{collections::VecDeque, sync::Mutex};
 
 use crate::device::DeviceId;
-use crate::suppressor::SuppressorMode;
 #[cfg(windows)]
-use crate::suppressor::{create_suppressor, AudioFrameFormat};
+use crate::suppressor::create_suppressor;
+use crate::suppressor::{AudioFrameFormat, SuppressorMode, SuppressorRuntimeInfo};
 use crate::{ClearLineError, ClearLineResult};
 
 #[cfg(windows)]
@@ -164,6 +164,39 @@ impl PipelineMetrics {
 impl Default for PipelineMetrics {
     fn default() -> Self {
         Self::new(0, 0, 0, 0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PipelineRuntimeInfo {
+    input_format: AudioFrameFormat,
+    output_format: AudioFrameFormat,
+    suppressor: SuppressorRuntimeInfo,
+}
+
+impl PipelineRuntimeInfo {
+    pub fn new(
+        input_format: AudioFrameFormat,
+        output_format: AudioFrameFormat,
+        suppressor: SuppressorRuntimeInfo,
+    ) -> Self {
+        Self {
+            input_format,
+            output_format,
+            suppressor,
+        }
+    }
+
+    pub fn input_format(self) -> AudioFrameFormat {
+        self.input_format
+    }
+
+    pub fn output_format(self) -> AudioFrameFormat {
+        self.output_format
+    }
+
+    pub fn suppressor(self) -> SuppressorRuntimeInfo {
+        self.suppressor
     }
 }
 
@@ -393,6 +426,7 @@ fn peak_level(samples: impl IntoIterator<Item = f32>) -> f32 {
 pub struct AudioPipeline {
     state: PipelineState,
     config: Option<AudioPipelineConfig>,
+    runtime_info: Option<PipelineRuntimeInfo>,
     level_meter: LevelMeter,
     #[cfg(windows)]
     sample_buffer: Option<AudioSampleBuffer>,
@@ -413,6 +447,10 @@ impl AudioPipeline {
 
     pub fn config(&self) -> Option<&AudioPipelineConfig> {
         self.config.as_ref()
+    }
+
+    pub fn runtime_info(&self) -> Option<&PipelineRuntimeInfo> {
+        self.runtime_info.as_ref()
     }
 
     pub fn input_level(&self) -> f32 {
@@ -455,6 +493,7 @@ impl AudioPipeline {
     pub fn stop(&mut self) {
         self.stop_platform_streams();
         self.config = None;
+        self.runtime_info = None;
         self.level_meter.reset();
         self.state = PipelineState::Stopped;
     }
@@ -462,6 +501,7 @@ impl AudioPipeline {
     pub fn fail(&mut self, message: impl Into<String>) {
         self.stop_platform_streams();
         self.config = None;
+        self.runtime_info = None;
         self.level_meter.reset();
         self.state = PipelineState::Error(message.into());
     }
@@ -504,6 +544,17 @@ impl AudioPipeline {
                 input_stream_format.sample_rate_hz,
                 input_stream_format.channels,
             ),
+        );
+        let runtime_info = PipelineRuntimeInfo::new(
+            AudioFrameFormat::new(
+                input_stream_format.sample_rate_hz,
+                input_stream_format.channels,
+            ),
+            AudioFrameFormat::new(
+                output_stream_format.sample_rate_hz,
+                output_stream_format.channels,
+            ),
+            suppressor.runtime_info(),
         );
 
         let input_stream = match input_sample_format {
@@ -668,6 +719,7 @@ impl AudioPipeline {
         self.output_stream = Some(output_stream);
         self.input_stream = Some(input_stream);
         self.sample_buffer = Some(sample_buffer);
+        self.runtime_info = Some(runtime_info);
         Ok(())
     }
 
@@ -692,6 +744,7 @@ impl Default for AudioPipeline {
         Self {
             state: PipelineState::Stopped,
             config: None,
+            runtime_info: None,
             level_meter: LevelMeter::default(),
             #[cfg(windows)]
             sample_buffer: None,
@@ -841,7 +894,7 @@ where
 mod tests {
     use super::*;
     use crate::device::DeviceId;
-    use crate::suppressor::SuppressorMode;
+    use crate::suppressor::{AudioFrameFormat, SuppressorMode, SuppressorRuntimeInfo};
 
     #[test]
     fn pipeline_starts_and_stops_with_selected_config() {
@@ -1018,6 +1071,33 @@ mod tests {
         assert_eq!(metrics.underrun_sample_count(), 0);
         assert_eq!(metrics.dropped_sample_count(), 0);
         assert_eq!(metrics.fill_ratio(), 0.0);
+    }
+
+    #[test]
+    fn pipeline_exposes_no_runtime_info_before_stream_starts() {
+        let pipeline = AudioPipeline::new();
+
+        assert_eq!(pipeline.runtime_info(), None);
+    }
+
+    #[test]
+    fn runtime_info_exposes_stream_formats_and_suppressor_details() {
+        let suppressor = SuppressorRuntimeInfo::new(
+            SuppressorMode::LowLatency,
+            "nnnoiseless-rnnoise",
+            480,
+            true,
+        );
+        let info = PipelineRuntimeInfo::new(
+            AudioFrameFormat::new(48_000, 1),
+            AudioFrameFormat::new(48_000, 2),
+            suppressor,
+        );
+
+        assert_eq!(info.input_format(), AudioFrameFormat::new(48_000, 1));
+        assert_eq!(info.output_format(), AudioFrameFormat::new(48_000, 2));
+        assert_eq!(info.suppressor().backend_name(), "nnnoiseless-rnnoise");
+        assert!(info.suppressor().is_real_noise_suppression());
     }
 
     #[test]

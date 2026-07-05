@@ -19,7 +19,7 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 - `FrameChunker` 可以把连续音频样本切成固定大小帧，并保留不足一帧的尾部样本，为 RNNoise / DeepFilterNet 接入做准备。
 - `LowLatencySuppressor` 已走固定帧处理路径：当前按约 10ms 帧切片，首帧凑满前输出短暂静音。
 - `rnnoise` feature 下已初步接入 `nnnoiseless`，在 `48kHz / mono / 480 samples` 这种 RNNoise 原生格式下启用真实低延迟降噪；其他格式暂时自动回退到直通占位，避免错误格式导致失真。
-- 显示实时输入电平、缓冲水位、欠载样本和溢出丢弃样本。
+- 显示实时输入电平、实际处理后端、输入/输出格式、固定帧大小、缓冲水位、欠载样本和溢出丢弃样本。
 - 非 Windows 主机只保证开发期可编译；设备枚举返回空列表。
 
 当前不实现：
@@ -118,13 +118,15 @@ dist/ClearLine.exe
 - `BypassSuppressor`：无降噪直通，用于测试管线。
 - `LowLatencySuppressor`：低延迟模式，已通过 `FrameChunker` 进入固定帧处理路径；`rnnoise` feature 下会在 RNNoise 原生格式启用 `nnnoiseless` 后端，否则回退直通。
 - `HighQualitySuppressor`：高质量模式占位，后续接 DeepFilterNet 或类似方案。
+- `SuppressorRuntimeInfo`：描述当前降噪器后端名称、固定帧大小和是否为真实降噪后端。
+- `PipelineRuntimeInfo`：描述运行中的输入格式、输出格式和降噪器运行时信息。
 - `PipelineState`：`Stopped` / `Starting` / `Running` / `Error`。
 
 ## 下一步建议
 
-1. 在 UI 状态页显示实际低延迟后端名称和格式兼容状态，方便判断当前是真降噪还是回退直通。
+1. 增加抗风噪前处理：高通滤波、低频冲击限幅和 soft limiter。
 2. 增加更完整的输入/输出格式协商，必要时加入单声道转换和 48kHz 重采样，让更多设备能进入 RNNoise 后端。
-3. 增加低延迟模式的帧大小、算法延迟和队列延迟指标，方便定位听感问题。
+3. 增加低延迟模式的算法延迟和队列延迟指标，方便定位听感问题。
 4. 增加虚拟音频线使用说明和设备命名提示。
 5. 接入高质量降噪后端，优先评估 DeepFilterNet 的 Rust/ONNX/FFI 方案。
 6. 增加输出延迟估算和缓冲水位稳定性建议。

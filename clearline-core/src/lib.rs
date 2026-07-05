@@ -9,11 +9,12 @@ pub use device::{
 };
 pub use frame::{FrameChunker, FrameChunkerError};
 pub use pipeline::{
-    AudioPipeline, AudioPipelineConfig, LevelMeter, PipelineMetrics, PipelineState,
+    AudioPipeline, AudioPipelineConfig, LevelMeter, PipelineMetrics, PipelineRuntimeInfo,
+    PipelineState,
 };
 pub use suppressor::{
     create_suppressor, AudioFrameFormat, BypassSuppressor, HighQualitySuppressor,
-    LowLatencySuppressor, NoiseSuppressor, SuppressorMode,
+    LowLatencySuppressor, NoiseSuppressor, SuppressorMode, SuppressorRuntimeInfo,
 };
 
 use thiserror::Error;
