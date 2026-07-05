@@ -124,7 +124,7 @@ pub struct PipelineMetrics {
 }
 
 impl PipelineMetrics {
-    fn new(
+    pub fn new(
         buffered_samples: usize,
         capacity_samples: usize,
         underrun_sample_count: u64,
@@ -161,6 +161,29 @@ impl PipelineMetrics {
             (self.buffered_samples as f32 / self.capacity_samples as f32).clamp(0.0, 1.0)
         }
     }
+
+    pub fn buffered_latency_ms(self, format: AudioFrameFormat) -> Option<u32> {
+        samples_to_latency_ms(self.buffered_samples, format)
+    }
+
+    pub fn capacity_latency_ms(self, format: AudioFrameFormat) -> Option<u32> {
+        samples_to_latency_ms(self.capacity_samples, format)
+    }
+}
+
+fn samples_to_latency_ms(samples: usize, format: AudioFrameFormat) -> Option<u32> {
+    if samples == 0 {
+        return None;
+    }
+
+    let samples_per_second =
+        u64::from(format.sample_rate_hz().max(1)) * u64::from(format.channels().max(1));
+    if samples_per_second == 0 {
+        return None;
+    }
+
+    let latency_ms = samples as f64 / samples_per_second as f64 * 1_000.0;
+    Some(latency_ms.round().max(1.0) as u32)
 }
 
 impl Default for PipelineMetrics {
@@ -1119,6 +1142,16 @@ mod tests {
         assert_eq!(metrics.underrun_sample_count(), 0);
         assert_eq!(metrics.dropped_sample_count(), 0);
         assert_eq!(metrics.fill_ratio(), 0.0);
+    }
+
+    #[test]
+    fn metrics_estimate_buffer_latency_from_audio_format() {
+        let metrics = PipelineMetrics::new(960, 96_000, 0, 0);
+        let format = AudioFrameFormat::new(48_000, 2);
+
+        assert_eq!(metrics.buffered_latency_ms(format), Some(10));
+        assert_eq!(metrics.capacity_latency_ms(format), Some(1_000));
+        assert_eq!(PipelineMetrics::default().buffered_latency_ms(format), None);
     }
 
     #[test]

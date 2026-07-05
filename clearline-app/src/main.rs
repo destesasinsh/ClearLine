@@ -590,18 +590,23 @@ impl ClearLineApp {
 
     fn buffer_card(&self, ui: &mut egui::Ui) {
         let metrics = self.pipeline.metrics();
+        let runtime_info = self.pipeline.runtime_info();
 
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             section_title(
                 ui,
-                "缓冲状态",
-                "用于观察直通输出是否稳定，定位断续和延迟问题",
+                "延迟与缓冲状态",
+                "用于观察输出是否稳定，定位断续、溢出和延迟问题",
             );
             ui.add_space(10.0);
             ios_progress_bar(ui, metrics.fill_ratio());
             ui.add_space(10.0);
             info_row(ui, "水位", buffer_fill_text(metrics));
+            ui.add_space(6.0);
+            info_row(ui, "缓冲延迟", buffer_latency_label(metrics, runtime_info));
+            ui.add_space(6.0);
+            info_row(ui, "算法帧", algorithm_latency_label(runtime_info));
             ui.add_space(6.0);
             info_row(
                 ui,
@@ -611,6 +616,8 @@ impl ClearLineApp {
                     metrics.dropped_sample_count(),
                 ),
             );
+            ui.add_space(6.0);
+            info_row(ui, "建议", buffer_diagnostic_label(metrics, runtime_info));
             ui.add_space(6.0);
             info_row(ui, "欠载样本", metrics.underrun_sample_count().to_string());
             ui.add_space(6.0);
@@ -853,6 +860,86 @@ fn buffer_health_label(underrun_sample_count: u64, dropped_sample_count: u64) ->
         (false, true) => "曾发生溢出",
         (false, false) => "稳定",
     }
+}
+
+fn buffer_latency_label(
+    metrics: PipelineMetrics,
+    runtime_info: Option<&PipelineRuntimeInfo>,
+) -> String {
+    let Some(info) = runtime_info else {
+        return "未运行".to_owned();
+    };
+    if metrics.capacity_samples() == 0 {
+        return "未运行".to_owned();
+    }
+
+    let output_format = info.output_format();
+    let current_ms = metrics.buffered_latency_ms(output_format).unwrap_or(0);
+    let Some(capacity_ms) = metrics.capacity_latency_ms(output_format) else {
+        return "未运行".to_owned();
+    };
+
+    format!("约 {current_ms}ms / 上限 {capacity_ms}ms")
+}
+
+fn algorithm_latency_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    let Some(info) = runtime_info else {
+        return "未连接音频流".to_owned();
+    };
+
+    let suppressor = info.suppressor();
+    let frame_size_samples = suppressor.frame_size_samples();
+    if frame_size_samples == 0 {
+        return "无固定算法帧".to_owned();
+    }
+
+    let frame_metrics = PipelineMetrics::new(frame_size_samples, frame_size_samples, 0, 0);
+    let Some(latency_ms) = frame_metrics.buffered_latency_ms(info.input_format()) else {
+        return "无固定算法帧".to_owned();
+    };
+
+    format!("约 {latency_ms}ms（{}）", mode_label(suppressor.mode()))
+}
+
+fn buffer_diagnostic_label(
+    metrics: PipelineMetrics,
+    runtime_info: Option<&PipelineRuntimeInfo>,
+) -> String {
+    let Some(info) = runtime_info else {
+        return "启动后显示诊断".to_owned();
+    };
+    if metrics.capacity_samples() == 0 {
+        return "启动后显示诊断".to_owned();
+    }
+    if metrics.underrun_sample_count() > 0 {
+        return "曾发生欠载：可能听到断续".to_owned();
+    }
+    if metrics.dropped_sample_count() > 0 {
+        return "曾发生溢出：输入一度快于输出".to_owned();
+    }
+
+    let current_ms = metrics
+        .buffered_latency_ms(info.output_format())
+        .unwrap_or(0);
+    let algorithm_ms = algorithm_latency_ms_value(info).unwrap_or(0);
+
+    if current_ms >= 250 {
+        "缓冲偏高：延迟可能明显".to_owned()
+    } else if algorithm_ms > 0 && current_ms < algorithm_ms {
+        "缓冲较低：延迟低，注意观察欠载".to_owned()
+    } else {
+        "稳定：延迟和缓冲正常".to_owned()
+    }
+}
+
+fn algorithm_latency_ms_value(info: &PipelineRuntimeInfo) -> Option<u32> {
+    let frame_size_samples = info.suppressor().frame_size_samples();
+    if frame_size_samples == 0 {
+        return None;
+    }
+
+    PipelineMetrics::new(frame_size_samples, frame_size_samples, 0, 0)
+        .buffered_latency_ms(info.input_format())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1141,6 +1228,38 @@ mod tests {
         assert_eq!(buffer_health_label(0, 0), "稳定");
         assert_eq!(buffer_health_label(1, 0), "曾发生欠载");
         assert_eq!(buffer_health_label(0, 1), "曾发生溢出");
+    }
+
+    #[test]
+    fn latency_diagnostic_labels_are_chinese() {
+        let runtime_info = PipelineRuntimeInfo::new(
+            clearline_core::AudioFrameFormat::new(48_000, 1),
+            clearline_core::AudioFrameFormat::new(48_000, 2),
+            clearline_core::SuppressorRuntimeInfo::new(
+                SuppressorMode::LowLatency,
+                "nnnoiseless-rnnoise",
+                480,
+                true,
+            ),
+        );
+        let metrics = PipelineMetrics::new(960, 96_000, 0, 0);
+
+        assert_eq!(
+            buffer_latency_label(metrics, Some(&runtime_info)),
+            "约 10ms / 上限 1000ms"
+        );
+        assert_eq!(
+            algorithm_latency_label(Some(&runtime_info)),
+            "约 10ms（低延迟降噪）"
+        );
+        assert_eq!(
+            buffer_diagnostic_label(metrics, Some(&runtime_info)),
+            "稳定：延迟和缓冲正常"
+        );
+        assert_eq!(
+            buffer_latency_label(PipelineMetrics::default(), None),
+            "未运行"
+        );
     }
 
     #[test]
