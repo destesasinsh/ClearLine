@@ -556,7 +556,7 @@ impl ClearLineApp {
             let is_running = self.pipeline.state().is_running();
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("高质量强度")
+                    RichText::new("降噪强度")
                         .size(13.0)
                         .strong()
                         .color(ios_secondary_text()),
@@ -585,7 +585,7 @@ impl ClearLineApp {
                     RichText::new(if is_running {
                         "运行中需停止后修改"
                     } else {
-                        "仅影响高质量降噪"
+                        "低延迟和高质量均生效"
                     })
                     .size(13.0)
                     .color(ios_secondary_text()),
@@ -1191,7 +1191,7 @@ fn suppression_strength_label(runtime_info: Option<&PipelineRuntimeInfo>) -> Str
         return "未连接音频流".to_owned();
     };
 
-    if info.suppressor().mode() != SuppressorMode::HighQuality {
+    if info.suppressor().mode() == SuppressorMode::Bypass {
         return "不适用".to_owned();
     }
 
@@ -1350,13 +1350,15 @@ mod tests {
                 "nnnoiseless-rnnoise",
                 480,
                 true,
-            ),
+            )
+            .with_strength(clearline_core::SuppressionStrength::Balanced),
         );
 
         assert_eq!(
             noise_suppression_status_label(Some(&info)),
             "RNNoise 已启用"
         );
+        assert_eq!(suppression_strength_label(Some(&info)), "标准");
         assert_eq!(
             runtime_format_label(info.input_format()),
             "48000 Hz / 1 声道"

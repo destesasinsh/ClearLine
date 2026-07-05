@@ -177,6 +177,7 @@ impl NoiseSuppressor for BypassSuppressor {
 #[derive(Debug, Clone)]
 pub struct LowLatencySuppressor {
     format: AudioFrameFormat,
+    strength: SuppressionStrength,
     chunker: FrameChunker,
     backend: LowLatencyBackend,
     frame_input: Vec<f32>,
@@ -186,11 +187,16 @@ pub struct LowLatencySuppressor {
 
 impl LowLatencySuppressor {
     pub fn new(format: AudioFrameFormat) -> Self {
+        Self::new_with_strength(format, SuppressionStrength::default())
+    }
+
+    pub fn new_with_strength(format: AudioFrameFormat, strength: SuppressionStrength) -> Self {
         let frame_size_samples = low_latency_frame_size_samples(format);
         Self {
             format,
+            strength,
             chunker: FrameChunker::new(frame_size_samples),
-            backend: LowLatencyBackend::new(format, frame_size_samples),
+            backend: LowLatencyBackend::new(format, frame_size_samples, strength),
             frame_input: vec![0.0; frame_size_samples],
             frame_output: vec![0.0; frame_size_samples],
             pending_output: VecDeque::with_capacity(frame_size_samples * 2),
@@ -222,6 +228,7 @@ impl NoiseSuppressor for LowLatencySuppressor {
             self.frame_size_samples(),
             self.backend.is_real_noise_suppression(),
         )
+        .with_strength(self.strength)
     }
 
     fn process(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
@@ -264,13 +271,17 @@ enum LowLatencyBackend {
 }
 
 impl LowLatencyBackend {
-    fn new(format: AudioFrameFormat, frame_size_samples: usize) -> Self {
+    fn new(
+        format: AudioFrameFormat,
+        frame_size_samples: usize,
+        strength: SuppressionStrength,
+    ) -> Self {
         #[cfg(feature = "rnnoise")]
         if NnnoiselessBackend::supports(format, frame_size_samples) {
-            return Self::Nnnoiseless(NnnoiselessBackend::new(format.channels()));
+            return Self::Nnnoiseless(NnnoiselessBackend::new(format.channels(), strength));
         }
         #[cfg(not(feature = "rnnoise"))]
-        let _ = (format, frame_size_samples);
+        let _ = (format, frame_size_samples, strength);
 
         Self::Passthrough
     }
@@ -322,6 +333,7 @@ impl fmt::Debug for LowLatencyBackend {
 struct NnnoiselessBackend {
     state: Box<nnnoiseless::DenoiseState<'static>>,
     channels: usize,
+    strength: SuppressionStrength,
     scaled_input: Vec<f32>,
     scaled_output: Vec<f32>,
     discarded_warmup_frame: bool,
@@ -333,10 +345,11 @@ impl NnnoiselessBackend {
     const FLOAT_TO_I16_SCALE: f32 = 32_768.0;
     const I16_TO_FLOAT_SCALE: f32 = 1.0 / Self::FLOAT_TO_I16_SCALE;
 
-    fn new(channels: u16) -> Self {
+    fn new(channels: u16, strength: SuppressionStrength) -> Self {
         Self {
             state: nnnoiseless::DenoiseState::new(),
             channels: usize::from(channels.max(1)),
+            strength,
             scaled_input: vec![0.0; nnnoiseless::DenoiseState::FRAME_SIZE],
             scaled_output: vec![0.0; nnnoiseless::DenoiseState::FRAME_SIZE],
             discarded_warmup_frame: false,
@@ -373,7 +386,8 @@ impl NnnoiselessBackend {
             *scaled = mono.clamp(-1.0, 1.0) * Self::FLOAT_TO_I16_SCALE;
         }
 
-        self.state
+        let voice_probability = self
+            .state
             .process_frame(&mut self.scaled_output, &self.scaled_input);
 
         if !self.discarded_warmup_frame {
@@ -382,11 +396,18 @@ impl NnnoiselessBackend {
             return Ok(());
         }
 
-        for (frame, processed) in output
-            .chunks_exact_mut(self.channels)
-            .zip(self.scaled_output.iter().copied())
-        {
-            let sample = (processed * Self::I16_TO_FLOAT_SCALE).clamp(-1.0, 1.0);
+        for (frame, (processed, dry)) in output.chunks_exact_mut(self.channels).zip(
+            self.scaled_output
+                .iter()
+                .copied()
+                .zip(self.scaled_input.iter().copied()),
+        ) {
+            let processed_sample = (processed * Self::I16_TO_FLOAT_SCALE).clamp(-1.0, 1.0);
+            let dry_sample = (dry * Self::I16_TO_FLOAT_SCALE).clamp(-1.0, 1.0);
+            let dry_mix = rnnoise_dry_mix_for_strength(self.strength);
+            let gate_gain = rnnoise_non_speech_gain_for_strength(self.strength, voice_probability);
+            let sample =
+                ((processed_sample * (1.0 - dry_mix)) + (dry_sample * dry_mix)) * gate_gain;
             frame.fill(sample);
         }
 
@@ -394,7 +415,35 @@ impl NnnoiselessBackend {
     }
 
     fn reset(&mut self) {
-        *self = Self::new(self.channels as u16);
+        *self = Self::new(self.channels as u16, self.strength);
+    }
+}
+
+#[cfg(feature = "rnnoise")]
+fn rnnoise_dry_mix_for_strength(strength: SuppressionStrength) -> f32 {
+    match strength {
+        SuppressionStrength::Gentle => 0.30,
+        SuppressionStrength::Balanced | SuppressionStrength::Strong => 0.0,
+    }
+}
+
+#[cfg(feature = "rnnoise")]
+fn rnnoise_non_speech_gain_for_strength(
+    strength: SuppressionStrength,
+    voice_probability: f32,
+) -> f32 {
+    match strength {
+        SuppressionStrength::Gentle | SuppressionStrength::Balanced => 1.0,
+        SuppressionStrength::Strong => {
+            let vad = voice_probability.clamp(0.0, 1.0);
+            if vad <= 0.35 {
+                0.55
+            } else if vad >= 0.75 {
+                1.0
+            } else {
+                0.55 + ((vad - 0.35) / 0.40) * 0.45
+            }
+        }
     }
 }
 
@@ -640,7 +689,9 @@ pub fn create_suppressor(
 ) -> Box<dyn NoiseSuppressor> {
     match mode {
         SuppressorMode::Bypass => Box::new(BypassSuppressor::new(format)),
-        SuppressorMode::LowLatency => Box::new(LowLatencySuppressor::new(format)),
+        SuppressorMode::LowLatency => {
+            Box::new(LowLatencySuppressor::new_with_strength(format, strength))
+        }
         SuppressorMode::HighQuality => {
             Box::new(HighQualitySuppressor::new_with_strength(format, strength))
         }
@@ -782,6 +833,20 @@ mod tests {
     }
 
     #[test]
+    fn low_latency_create_suppressor_reports_selected_strength() {
+        let suppressor = create_suppressor(
+            SuppressorMode::LowLatency,
+            AudioFrameFormat::new(48_000, 1),
+            SuppressionStrength::Strong,
+        );
+
+        assert_eq!(
+            suppressor.runtime_info().strength(),
+            Some(SuppressionStrength::Strong)
+        );
+    }
+
+    #[test]
     fn high_quality_runtime_info_reports_adaptive_backend_with_larger_frame() {
         let suppressor = HighQualitySuppressor::new(AudioFrameFormat::new(48_000, 2));
         let info = suppressor.runtime_info();
@@ -919,5 +984,33 @@ mod tests {
         output.fill(1.0);
         suppressor.process(&input, &mut output).unwrap();
         assert!(output.iter().all(|sample| *sample == 0.0));
+    }
+
+    #[cfg(feature = "rnnoise")]
+    #[test]
+    fn rnnoise_strength_changes_dry_mix_and_non_speech_gate() {
+        assert!(rnnoise_dry_mix_for_strength(SuppressionStrength::Gentle) > 0.0);
+        assert_eq!(
+            rnnoise_dry_mix_for_strength(SuppressionStrength::Balanced),
+            0.0
+        );
+        assert_eq!(
+            rnnoise_dry_mix_for_strength(SuppressionStrength::Strong),
+            0.0
+        );
+
+        assert_eq!(
+            rnnoise_non_speech_gain_for_strength(SuppressionStrength::Gentle, 0.0),
+            1.0
+        );
+        assert_eq!(
+            rnnoise_non_speech_gain_for_strength(SuppressionStrength::Balanced, 0.0),
+            1.0
+        );
+        assert!(
+            rnnoise_non_speech_gain_for_strength(SuppressionStrength::Strong, 0.1)
+                < rnnoise_non_speech_gain_for_strength(SuppressionStrength::Strong, 0.9),
+            "strong strength should attenuate low-VAD frames more than likely speech frames"
+        );
     }
 }
