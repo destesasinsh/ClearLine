@@ -948,6 +948,8 @@ fn noise_suppression_status_label(runtime_info: Option<&PipelineRuntimeInfo>) ->
     if suppressor.is_real_noise_suppression() {
         return match suppressor.backend_name() {
             "nnnoiseless-rnnoise" => "RNNoise 已启用".to_owned(),
+            "adaptive-quality-v1" => "高质量降噪已启用".to_owned(),
+            "deepfilternet" | "deepfilternet-tract" => "DeepFilterNet 已启用".to_owned(),
             backend => format!("{backend} 已启用"),
         };
     }
@@ -1164,6 +1166,25 @@ mod tests {
         );
         assert_eq!(frame_size_label(Some(&info)), "480 samples");
         assert_eq!(noise_suppression_status_label(None), "未连接音频流");
+    }
+
+    #[test]
+    fn high_quality_processing_status_label_is_not_placeholder() {
+        let info = PipelineRuntimeInfo::new(
+            clearline_core::AudioFrameFormat::new(48_000, 1),
+            clearline_core::AudioFrameFormat::new(48_000, 2),
+            clearline_core::SuppressorRuntimeInfo::new(
+                SuppressorMode::HighQuality,
+                "adaptive-quality-v1",
+                960,
+                true,
+            ),
+        );
+
+        assert_eq!(
+            noise_suppression_status_label(Some(&info)),
+            "高质量降噪已启用"
+        );
     }
 
     #[test]

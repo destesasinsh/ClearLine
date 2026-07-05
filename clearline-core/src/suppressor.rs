@@ -381,23 +381,32 @@ impl fmt::Debug for NnnoiselessBackend {
 #[derive(Debug, Clone)]
 pub struct HighQualitySuppressor {
     format: AudioFrameFormat,
+    chunker: FrameChunker,
+    backend: AdaptiveHighQualityBackend,
+    frame_input: Vec<f32>,
+    frame_output: Vec<f32>,
+    pending_output: VecDeque<f32>,
 }
 
 impl HighQualitySuppressor {
     pub fn new(format: AudioFrameFormat) -> Self {
-        Self { format }
+        let frame_size_samples = high_quality_frame_size_samples(format);
+        Self {
+            format,
+            chunker: FrameChunker::new(frame_size_samples),
+            backend: AdaptiveHighQualityBackend::new(format.channels()),
+            frame_input: vec![0.0; frame_size_samples],
+            frame_output: vec![0.0; frame_size_samples],
+            pending_output: VecDeque::with_capacity(frame_size_samples * 2),
+        }
     }
 
     pub fn backend_name(&self) -> &'static str {
-        #[cfg(feature = "deepfilternet")]
-        {
-            "deepfilternet-placeholder"
-        }
+        self.backend.name()
+    }
 
-        #[cfg(not(feature = "deepfilternet"))]
-        {
-            "bypass-placeholder"
-        }
+    pub fn frame_size_samples(&self) -> usize {
+        self.chunker.frame_size_samples()
     }
 }
 
@@ -411,12 +420,137 @@ impl NoiseSuppressor for HighQualitySuppressor {
     }
 
     fn runtime_info(&self) -> SuppressorRuntimeInfo {
-        SuppressorRuntimeInfo::new(self.mode(), self.backend_name(), 0, false)
+        SuppressorRuntimeInfo::new(
+            self.mode(),
+            self.backend_name(),
+            self.frame_size_samples(),
+            self.backend.is_real_noise_suppression(),
+        )
     }
 
     fn process(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
-        // TODO: Replace with a DeepFilterNet or DeepFilterNet-like high-quality backend.
-        copy_samples(input, output)
+        if input.len() != output.len() {
+            return Err(ClearLineError::BufferSizeMismatch {
+                input: input.len(),
+                output: output.len(),
+            });
+        }
+
+        self.chunker.push_samples(input);
+        while self.chunker.pop_frame(&mut self.frame_input) {
+            self.backend
+                .process_frame(&self.frame_input, &mut self.frame_output)?;
+            self.pending_output
+                .extend(self.frame_output.iter().copied());
+        }
+
+        for sample in output {
+            *sample = self.pending_output.pop_front().unwrap_or(0.0);
+        }
+
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.chunker.reset();
+        self.backend.reset();
+        self.pending_output.clear();
+        self.frame_input.fill(0.0);
+        self.frame_output.fill(0.0);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct AdaptiveHighQualityBackend {
+    channels: usize,
+    noise_floor: f32,
+    gain: f32,
+    initialized: bool,
+}
+
+impl AdaptiveHighQualityBackend {
+    const MIN_GAIN: f32 = 0.18;
+    const MIN_NOISE_FLOOR: f32 = 0.000_1;
+    const INITIAL_NOISE_FLOOR_CAP: f32 = 0.03;
+
+    fn new(channels: u16) -> Self {
+        Self {
+            channels: usize::from(channels.max(1)),
+            noise_floor: Self::INITIAL_NOISE_FLOOR_CAP,
+            gain: 1.0,
+            initialized: false,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        "adaptive-quality-v1"
+    }
+
+    fn is_real_noise_suppression(&self) -> bool {
+        true
+    }
+
+    fn process_frame(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
+        if input.len() != output.len() {
+            return Err(ClearLineError::BufferSizeMismatch {
+                input: input.len(),
+                output: output.len(),
+            });
+        }
+        if input.len() % self.channels != 0 {
+            return Err(ClearLineError::BufferSizeMismatch {
+                input: input.len(),
+                output: input.len() + (self.channels - input.len() % self.channels),
+            });
+        }
+
+        let level = interleaved_rms(input, self.channels).max(Self::MIN_NOISE_FLOOR);
+        let was_initialized = self.initialized;
+        self.update_noise_floor(level);
+        let target_gain = self.target_gain(level);
+        if was_initialized {
+            let smoothing = if target_gain > self.gain { 0.85 } else { 0.22 };
+            self.gain += (target_gain - self.gain) * smoothing;
+        } else {
+            self.gain = target_gain;
+        }
+        let gain = self.gain;
+
+        for (input, output) in input.iter().copied().zip(output.iter_mut()) {
+            *output = (input * gain).clamp(-1.0, 1.0);
+        }
+
+        Ok(())
+    }
+
+    fn update_noise_floor(&mut self, level: f32) {
+        if !self.initialized {
+            self.noise_floor = level
+                .min(Self::INITIAL_NOISE_FLOOR_CAP)
+                .max(Self::MIN_NOISE_FLOOR);
+            self.initialized = true;
+            return;
+        }
+
+        let alpha = if level < self.noise_floor {
+            0.25
+        } else if level < self.noise_floor * 1.5 {
+            0.08
+        } else {
+            0.005
+        };
+        self.noise_floor =
+            (self.noise_floor + (level - self.noise_floor) * alpha).max(Self::MIN_NOISE_FLOOR);
+    }
+
+    fn target_gain(&self, level: f32) -> f32 {
+        let snr = level / self.noise_floor.max(Self::MIN_NOISE_FLOOR);
+        let speech_presence = smoothstep(1.35, 3.5, snr);
+        Self::MIN_GAIN + (1.0 - Self::MIN_GAIN) * speech_presence
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new(self.channels as u16);
     }
 }
 
@@ -446,6 +580,29 @@ fn copy_samples(input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
 fn low_latency_frame_size_samples(format: AudioFrameFormat) -> usize {
     let samples_per_channel = (format.sample_rate_hz() / 100).max(1) as usize;
     samples_per_channel * usize::from(format.channels().max(1))
+}
+
+fn high_quality_frame_size_samples(format: AudioFrameFormat) -> usize {
+    let samples_per_channel = (format.sample_rate_hz() / 50).max(1) as usize;
+    samples_per_channel * usize::from(format.channels().max(1))
+}
+
+fn interleaved_rms(input: &[f32], _channels: usize) -> f32 {
+    if input.is_empty() {
+        return 0.0;
+    }
+
+    let sum_squares = input.iter().map(|sample| sample * sample).sum::<f32>();
+    (sum_squares / input.len() as f32).sqrt()
+}
+
+fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    if edge0 >= edge1 {
+        return if value >= edge1 { 1.0 } else { 0.0 };
+    }
+
+    let t = ((value - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]
@@ -485,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn placeholder_suppressors_preserve_samples_and_report_modes() {
+    fn bypass_and_low_latency_placeholder_preserve_samples_and_report_modes() {
         let input = [0.1, -0.2, 0.3];
 
         let mut low_latency = LowLatencySuppressor::new(AudioFrameFormat::new(300, 1));
@@ -493,12 +650,6 @@ mod tests {
         low_latency.process(&input, &mut low_output).unwrap();
         assert_eq!(low_output, input);
         assert_eq!(low_latency.mode(), SuppressorMode::LowLatency);
-
-        let mut high_quality = HighQualitySuppressor::new(AudioFrameFormat::new(48_000, 1));
-        let mut high_output = [0.0; 3];
-        high_quality.process(&input, &mut high_output).unwrap();
-        assert_eq!(high_output, input);
-        assert_eq!(high_quality.mode(), SuppressorMode::HighQuality);
     }
 
     #[test]
@@ -546,6 +697,45 @@ mod tests {
         assert_eq!(info.backend_name(), "bypass-placeholder");
         assert_eq!(info.frame_size_samples(), 4);
         assert!(!info.is_real_noise_suppression());
+    }
+
+    #[test]
+    fn high_quality_runtime_info_reports_adaptive_backend_with_larger_frame() {
+        let suppressor = HighQualitySuppressor::new(AudioFrameFormat::new(48_000, 2));
+        let info = suppressor.runtime_info();
+
+        assert_eq!(info.mode(), SuppressorMode::HighQuality);
+        assert_eq!(info.backend_name(), "adaptive-quality-v1");
+        assert_eq!(info.frame_size_samples(), 1_920);
+        assert!(info.is_real_noise_suppression());
+    }
+
+    #[test]
+    fn high_quality_suppressor_attenuates_noise_floor_and_preserves_speech() {
+        let mut suppressor = HighQualitySuppressor::new(AudioFrameFormat::new(1_000, 1));
+        let noise = vec![0.02; 20];
+        let mut noise_output = vec![0.0; 20];
+
+        suppressor.process(&noise, &mut noise_output).unwrap();
+
+        let noise_average =
+            noise_output.iter().map(|sample| sample.abs()).sum::<f32>() / noise_output.len() as f32;
+        assert!(
+            noise_average < 0.01,
+            "expected stationary noise to be attenuated, got average {noise_average}"
+        );
+
+        let speech = vec![0.5; 20];
+        let mut speech_output = vec![0.0; 20];
+
+        suppressor.process(&speech, &mut speech_output).unwrap();
+
+        let speech_average = speech_output.iter().map(|sample| sample.abs()).sum::<f32>()
+            / speech_output.len() as f32;
+        assert!(
+            speech_average > 0.35,
+            "expected speech-like input to be preserved, got average {speech_average}"
+        );
     }
 
     #[cfg(feature = "rnnoise")]
