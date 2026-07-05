@@ -47,6 +47,12 @@ pub enum ClearLineError {
     #[error("required model asset is missing: {path}")]
     ModelAssetMissing { path: String },
 
+    #[error("failed to load model: {0}")]
+    ModelLoad(String),
+
+    #[error("model inference failed: {0}")]
+    ModelInference(String),
+
     #[error("audio pipeline is already running")]
     PipelineAlreadyRunning,
 }

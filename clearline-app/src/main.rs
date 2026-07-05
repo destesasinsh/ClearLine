@@ -245,9 +245,9 @@ impl ClearLineApp {
                 config = config.with_deepfilternet_model_bundle(bundle);
             }
         }
-        let uses_deepfilter_experimental = config.deepfilternet_model_bundle().is_some();
-        let selected_mode_label = if uses_deepfilter_experimental {
-            "高质量降噪（DeepFilterNet 实验后端）".to_owned()
+        let uses_deepfilter_model = config.deepfilternet_model_bundle().is_some();
+        let selected_mode_label = if uses_deepfilter_model {
+            "高质量降噪（DeepFilterNet 模型）".to_owned()
         } else {
             mode_label(mode).to_owned()
         };
@@ -594,7 +594,7 @@ impl ClearLineApp {
             );
             ui.add_space(2.0);
             ui.label(
-                RichText::new("可选配置：当前只校验 ONNX 模型包，不启用真实推理")
+                RichText::new("可选配置：高质量模式会加载并调用该 ONNX 模型包")
                     .size(13.0)
                     .color(ios_secondary_text()),
             );
@@ -1082,7 +1082,9 @@ fn deepfilter_model_status(path: &str) -> DeepFilterModelUiStatus {
 fn deepfilter_model_status_label(path: &str) -> String {
     match deepfilter_model_status(path) {
         DeepFilterModelUiStatus::NotConfigured => "未配置模型目录".to_owned(),
-        DeepFilterModelUiStatus::Valid => "模型包有效：3 个 ONNX 文件已找到".to_owned(),
+        DeepFilterModelUiStatus::Valid => {
+            "模型包有效：3 个 ONNX 文件和 config.ini 已找到".to_owned()
+        }
         DeepFilterModelUiStatus::MissingAsset(filename) => format!("缺少模型文件：{filename}"),
         DeepFilterModelUiStatus::Invalid(message) => format!("模型目录无效：{message}"),
     }
@@ -1141,10 +1143,6 @@ fn noise_suppression_status_label(runtime_info: Option<&PipelineRuntimeInfo>) ->
     };
 
     let suppressor = info.suppressor();
-    if suppressor.backend_name() == "deepfilternet-onnx-experimental" {
-        return "DeepFilterNet 实验后端已选择（当前使用高质量兜底）".to_owned();
-    }
-
     if suppressor.is_real_noise_suppression() {
         return match suppressor.backend_name() {
             "nnnoiseless-rnnoise" => "RNNoise 已启用".to_owned(),
@@ -1559,10 +1557,11 @@ mod tests {
         std::fs::write(model_dir.join("enc.onnx"), []).unwrap();
         std::fs::write(model_dir.join("erb_dec.onnx"), []).unwrap();
         std::fs::write(model_dir.join("df_dec.onnx"), []).unwrap();
+        std::fs::write(model_dir.join("config.ini"), []).unwrap();
 
         assert_eq!(
             deepfilter_model_status_label(model_dir.to_str().unwrap()),
-            "模型包有效：3 个 ONNX 文件已找到"
+            "模型包有效：3 个 ONNX 文件和 config.ini 已找到"
         );
     }
 
@@ -1584,6 +1583,7 @@ mod tests {
         std::fs::write(model_dir.join("enc.onnx"), []).unwrap();
         std::fs::write(model_dir.join("erb_dec.onnx"), []).unwrap();
         std::fs::write(model_dir.join("df_dec.onnx"), []).unwrap();
+        std::fs::write(model_dir.join("config.ini"), []).unwrap();
 
         let bundle = deepfilter_model_bundle_for_pipeline(model_dir.to_str().unwrap()).unwrap();
 
@@ -1596,32 +1596,32 @@ mod tests {
     }
 
     #[test]
-    fn experimental_deepfilternet_status_explains_adaptive_fallback() {
+    fn deepfilternet_status_reports_real_backend() {
         let info = PipelineRuntimeInfo::new(
             clearline_core::AudioFrameFormat::new(48_000, 1),
             clearline_core::AudioFrameFormat::new(48_000, 2),
             clearline_core::SuppressorRuntimeInfo::new(
                 SuppressorMode::HighQuality,
-                "deepfilternet-onnx-experimental",
-                960,
-                false,
+                "deepfilternet-tract",
+                480,
+                true,
             )
             .with_strength(clearline_core::SuppressionStrength::Balanced),
         );
 
         assert_eq!(
             noise_suppression_status_label(Some(&info)),
-            "DeepFilterNet 实验后端已选择（当前使用高质量兜底）"
+            "DeepFilterNet 已启用"
         );
     }
 
     #[test]
-    fn app_default_features_enable_deepfilternet_experimental_backend() {
+    fn app_default_features_enable_deepfilternet_backend() {
         let manifest = include_str!("../Cargo.toml");
 
         assert!(
             manifest.contains("default = [\"deepfilternet\"]"),
-            "默认 exe 应包含 DeepFilterNet 实验后端，避免 UI 配置后仍只能使用 adaptive 后端"
+            "默认 exe 应包含 DeepFilterNet 后端，避免 UI 配置后仍只能使用 adaptive 后端"
         );
     }
 

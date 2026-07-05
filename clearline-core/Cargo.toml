@@ -8,10 +8,19 @@ license.workspace = true
 [features]
 default = []
 rnnoise = ["dep:nnnoiseless"]
-deepfilternet = []
+deepfilternet = [
+    "dep:df",
+    "dep:flate2",
+    "dep:ndarray",
+    "dep:tar",
+]
 
 [dependencies]
+df = { package = "deep_filter", git = "https://github.com/Rikorose/DeepFilterNet", rev = "978576aa8400552a4ce9730838c635aa30db5e61", default-features = false, features = ["tract"], optional = true }
+flate2 = { workspace = true, optional = true }
+ndarray = { workspace = true, optional = true }
 nnnoiseless = { workspace = true, optional = true }
+tar = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]

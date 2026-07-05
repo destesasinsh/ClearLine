@@ -1256,6 +1256,7 @@ mod tests {
             [],
         )
         .unwrap();
+        fs::write(model_dir.join(DeepFilterNetModelBundle::CONFIG_FILE), []).unwrap();
         let bundle = DeepFilterNetModelBundle::from_dir(&model_dir).unwrap();
 
         let config = AudioPipelineConfig::new(

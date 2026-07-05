@@ -12,5 +12,8 @@ repository = ""
 anyhow = "1.0.103"
 cpal = "0.18.1"
 eframe = { version = "0.35.0", default-features = false }
+flate2 = "1.1.5"
+ndarray = "=0.15.6"
 nnnoiseless = { version = "0.5.2", default-features = false }
+tar = "0.4.44"
 thiserror = "2.0.18"
