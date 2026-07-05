@@ -65,13 +65,16 @@ struct ClearLineApp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppTab {
-    Overview,
     Device,
     Status,
 }
 
 impl AppTab {
-    const ALL: [AppTab; 3] = [AppTab::Overview, AppTab::Device, AppTab::Status];
+    const ALL: [AppTab; 2] = [AppTab::Device, AppTab::Status];
+}
+
+fn default_app_tab() -> AppTab {
+    AppTab::Device
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +97,7 @@ impl ClearLineApp {
             suppressor_mode: SuppressorModeSelection(SuppressorMode::Bypass),
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
-            selected_tab: AppTab::Overview,
+            selected_tab: default_app_tab(),
             pipeline: AudioPipeline::new(),
             input_level: 0.0,
             status_message: "正在初始化设备列表".to_owned(),
@@ -283,7 +286,6 @@ impl ClearLineApp {
         ui.add_space(12.0);
 
         match self.selected_tab {
-            AppTab::Overview => self.overview_tab(ui),
             AppTab::Device => {
                 self.device_card(ui);
                 ui.add_space(12.0);
@@ -343,69 +345,6 @@ impl ClearLineApp {
                     }
                 });
             });
-    }
-
-    fn overview_tab(&mut self, ui: &mut egui::Ui) {
-        self.summary_card(ui);
-        ui.add_space(12.0);
-        self.realtime_control_card(ui);
-    }
-
-    fn summary_card(&self, ui: &mut egui::Ui) {
-        card_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            section_title(
-                ui,
-                "当前配置",
-                "常用信息集中在主页，设备和模式可在设备页调整",
-            );
-            ui.add_space(10.0);
-            info_row(ui, "麦克风", self.selected_device_label());
-            ui.add_space(6.0);
-            info_row(ui, "输出", self.selected_output_device_label());
-            ui.add_space(6.0);
-            info_row(ui, "模式", mode_label(self.suppressor_mode.value()));
-            ui.add_space(6.0);
-            info_row(
-                ui,
-                "强度",
-                selected_strength_label(self.suppression_strength),
-            );
-            ui.add_space(6.0);
-            info_row(
-                ui,
-                "抗风噪",
-                wind_reduction_config_value(self.wind_noise_reduction_enabled),
-            );
-            ui.add_space(6.0);
-            info_row(ui, "状态", pipeline_state_label(self.pipeline.state()));
-        });
-    }
-
-    fn realtime_control_card(&mut self, ui: &mut egui::Ui) {
-        let is_running = self.pipeline.state().is_running();
-        let can_start = can_start_pipeline(
-            self.pipeline.state(),
-            self.selected_device_id.is_some(),
-            self.selected_output_device_id.is_some(),
-        );
-
-        card_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            section_title(ui, "实时状态", "顶部主控可随时启动或停止降噪管线");
-            ui.add_space(10.0);
-            ios_progress_bar(ui, self.input_level);
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(top_control_hint(
-                    is_running,
-                    can_start,
-                    self.status_message.as_str(),
-                ))
-                .size(14.0)
-                .color(ios_secondary_text()),
-            );
-        });
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
@@ -873,16 +812,6 @@ fn top_control_label(is_running: bool) -> &'static str {
     }
 }
 
-fn top_control_hint(is_running: bool, can_start: bool, status_message: &str) -> String {
-    if is_running {
-        format!("顶部主控可直接停止 · {status_message}")
-    } else if can_start {
-        format!("顶部主控可直接开始 · {status_message}")
-    } else {
-        format!("请先选择输入和输出设备 · {status_message}")
-    }
-}
-
 fn can_start_pipeline(
     state: &PipelineState,
     has_input_device: bool,
@@ -1050,14 +979,6 @@ fn wind_reduction_config_label(enabled: bool) -> &'static str {
     }
 }
 
-fn wind_reduction_config_value(enabled: bool) -> &'static str {
-    if enabled {
-        "开启"
-    } else {
-        "关闭"
-    }
-}
-
 fn wind_reduction_runtime_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
     runtime_info
         .map(|info| {
@@ -1204,7 +1125,6 @@ fn suppression_strength_label(runtime_info: Option<&PipelineRuntimeInfo>) -> Str
 
 fn tab_label(tab: AppTab) -> &'static str {
     match tab {
-        AppTab::Overview => "主页",
         AppTab::Device => "设备",
         AppTab::Status => "状态",
     }
@@ -1282,9 +1202,18 @@ mod tests {
 
     #[test]
     fn app_tab_labels_are_chinese() {
-        assert_eq!(tab_label(AppTab::Overview), "主页");
         assert_eq!(tab_label(AppTab::Device), "设备");
         assert_eq!(tab_label(AppTab::Status), "状态");
+    }
+
+    #[test]
+    fn visible_tabs_are_device_and_status_only() {
+        assert_eq!(AppTab::ALL.as_slice(), &[AppTab::Device, AppTab::Status]);
+    }
+
+    #[test]
+    fn default_tab_is_device_page() {
+        assert_eq!(default_app_tab(), AppTab::Device);
     }
 
     #[test]
@@ -1411,14 +1340,6 @@ mod tests {
     fn top_control_labels_are_chinese_and_tab_independent() {
         assert_eq!(top_control_label(false), "开始降噪");
         assert_eq!(top_control_label(true), "停止降噪");
-        assert_eq!(
-            top_control_hint(false, true, "已找到设备"),
-            "顶部主控可直接开始 · 已找到设备"
-        );
-        assert_eq!(
-            top_control_hint(true, false, "运行中"),
-            "顶部主控可直接停止 · 运行中"
-        );
     }
 
     #[test]
