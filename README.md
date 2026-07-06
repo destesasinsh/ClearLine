@@ -87,6 +87,14 @@ cargo run -p clearline-core --features aec --example probe_realtime_aec
 
 预期输出：10 秒内持续打印 `processed_frames`，`reference_level` 在系统音频播放时应高于 0，最后打印 `ClearLine realtime AEC probe OK`。这个命令用于验证“默认播放设备 loopback 参考音频 + 默认麦克风输入 + AEC3 worker”能在线跑通，不用于听感验收。
 
+验证真实 `AudioPipeline -> ClearLine Virtual Microphone` 路径：
+
+```powershell
+cargo run -p clearline-core --features aec --example probe_pipeline_aec
+```
+
+预期输出：`backend=Aec3`，`reference_level` 在系统音频播放时高于 0，最后打印 `ClearLine AudioPipeline AEC probe OK`。这个命令会启动生产音频管线并写入 ClearLine Virtual Microphone，用于确认主程序会走同一条 AEC API 路径。
+
 ## 开发命令
 
 格式化：
