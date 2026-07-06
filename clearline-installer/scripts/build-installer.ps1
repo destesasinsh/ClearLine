@@ -66,6 +66,7 @@ $RepoRoot = Resolve-Path (Join-Path $InstallerRoot "..")
 $IssPath = Join-Path $InstallerRoot "ClearLine.iss"
 $OutputDir = Join-Path $RepoRoot "artifacts\installer"
 $HelperExe = Join-Path $RepoRoot "target\release\clearline-installer-helper.exe"
+$ArtifactVerifier = Join-Path $ScriptRoot "verify-installer-artifact.ps1"
 
 Push-Location $RepoRoot
 try {
@@ -86,6 +87,7 @@ foreach ($name in @("ClearLineVirtualAudio.inf", "TabletAudioSample.sys", "Keywo
 }
 Assert-File $HelperExe
 Assert-File $IssPath
+Assert-File $ArtifactVerifier
 
 New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 Write-Host "ClearLine installer payload validation passed."
@@ -108,4 +110,6 @@ try {
 
 $setup = Join-Path $OutputDir "ClearLineSetup.exe"
 Assert-File $setup
+& $ArtifactVerifier -InstallerPath $setup
+if ($LASTEXITCODE -ne 0) { throw "Installer artifact verification failed with exit code $LASTEXITCODE" }
 Write-Host "ClearLine installer built: $setup"

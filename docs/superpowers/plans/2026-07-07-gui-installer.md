@@ -155,3 +155,33 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 git add Cargo.toml clearline-installer clearline-installer-helper tests/test-installer-layout.ps1 README.md docs/superpowers/plans/2026-07-07-gui-installer.md
 git commit -m "installer: add native GUI setup helper"
 ```
+
+### Task 5: Installer artifact verification
+
+**Files:**
+- Create: `clearline-installer/scripts/verify-installer-artifact.ps1`
+- Modify: `clearline-installer/scripts/build-installer.ps1`
+- Modify: `tests/test-installer-layout.ps1`
+- Modify: `README.md`
+- Modify: `clearline-installer/README.md`
+
+- [x] **Step 1: Add failing layout assertion**
+
+Require the verifier script to exist and contain markers for `ClearLineSetup.exe`, `Get-FileHash`, `Get-AuthenticodeSignature`, `Length`, and `SHA256`.
+
+- [x] **Step 2: Implement artifact verifier**
+
+`verify-installer-artifact.ps1` validates that the generated installer exists, has a plausible size, and prints SHA256, version metadata, and Authenticode status. Unsigned development installers warn but do not fail only because they are unsigned.
+
+- [x] **Step 3: Call artifact verifier after full Inno build**
+
+`build-installer.ps1` validates the verifier script during payload checks and runs it after `ClearLineSetup.exe` is produced.
+
+- [ ] **Step 4: Verify against a real generated installer**
+
+After Inno Setup is installed, run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-installer-artifact.ps1
+```

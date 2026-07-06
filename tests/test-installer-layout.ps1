@@ -34,10 +34,11 @@ $InstallerRoot = Join-Path $RepoRoot "clearline-installer"
 $HelperRoot = Join-Path $RepoRoot "clearline-installer-helper"
 $IssPath = Join-Path $InstallerRoot "ClearLine.iss"
 $BuildScript = Join-Path $InstallerRoot "scripts\build-installer.ps1"
+$ArtifactVerifier = Join-Path $InstallerRoot "scripts\verify-installer-artifact.ps1"
 $HelperCargo = Join-Path $HelperRoot "Cargo.toml"
 $HelperMain = Join-Path $HelperRoot "src\main.rs"
 
-foreach ($path in @($IssPath, $BuildScript, $HelperCargo, $HelperMain)) {
+foreach ($path in @($IssPath, $BuildScript, $ArtifactVerifier, $HelperCargo, $HelperMain)) {
     Assert-FileExists -Path $path
 }
 
@@ -76,6 +77,18 @@ foreach ($marker in @(
     "clearline-installer-helper.exe"
 )) {
     Assert-Contains -Text $build -Marker $marker -Label "build-installer.ps1"
+}
+
+
+$artifactVerifierText = Get-Content -LiteralPath $ArtifactVerifier -Raw
+foreach ($marker in @(
+    "ClearLineSetup.exe",
+    "Get-FileHash",
+    "Get-AuthenticodeSignature",
+    "Length",
+    "SHA256"
+)) {
+    Assert-Contains -Text $artifactVerifierText -Marker $marker -Label "verify-installer-artifact.ps1"
 }
 
 $helper = Get-Content -LiteralPath $HelperMain -Raw

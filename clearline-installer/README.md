@@ -55,6 +55,14 @@ Output:
 artifacts\installer\ClearLineSetup.exe
 ```
 
+The build script automatically verifies the generated artifact. You can also run artifact verification manually:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-installer-artifact.ps1
+```
+
+The verifier prints file size, SHA256, version information, and Authenticode status. Unsigned development builds produce a warning but remain usable for local testing.
+
 ## Notes
 
 This installer requests administrator rights because it installs the ClearLine Virtual Microphone driver. The current development build still depends on the current driver signing state. Public distribution still needs production Authenticode signing for the installer/app and official Microsoft driver signing for the kernel driver package.

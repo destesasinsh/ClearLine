@@ -199,6 +199,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 artifacts\installer\ClearLineSetup.exe
 ```
 
+生成完成后也可以单独验证安装器产物：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-installer-artifact.ps1
+```
+
+该验证会输出文件大小、SHA256、版本信息和 Authenticode 签名状态。开发构建未签名时会显示签名警告，但不会阻止本地测试。
+
 当前 GUI 安装器仍使用现有开发期驱动签名状态。正式公开分发还需要对安装器、主程序和驱动包做生产签名，驱动还需要走 Microsoft 驱动签名流程。
 
 检查 Windows Authenticode 签名：
