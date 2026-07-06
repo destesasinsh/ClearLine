@@ -1399,11 +1399,11 @@ fn deepfilter_startup_warning(mode: SuppressorMode, path: &str) -> Option<String
     match deepfilter_model_status(path) {
         DeepFilterModelUiStatus::Valid | DeepFilterModelUiStatus::NotConfigured => None,
         DeepFilterModelUiStatus::MissingAsset(filename) => Some(format!(
-            "DeepFilterNet 模型目录无效，已使用内置高质量后端：缺少模型文件 {filename}"
+            "高质量模型不可用，已回退到 RNNoise：缺少模型文件 {filename}"
         )),
-        DeepFilterModelUiStatus::Invalid(message) => Some(format!(
-            "DeepFilterNet 模型目录无效，已使用内置高质量后端：{message}"
-        )),
+        DeepFilterModelUiStatus::Invalid(message) => {
+            Some(format!("高质量模型不可用，已回退到 RNNoise：{message}"))
+        }
     }
 }
 
@@ -1453,10 +1453,10 @@ fn noise_suppression_status_label(runtime_info: Option<&PipelineRuntimeInfo>) ->
     let suppressor = info.suppressor();
     if suppressor.is_real_noise_suppression() {
         return match suppressor.backend_name() {
-            "nnnoiseless-rnnoise" => "RNNoise 已启用".to_owned(),
-            "adaptive-quality-v1" => "高质量降噪已启用".to_owned(),
+            "nnnoiseless-rnnoise" => "低延迟降噪（RNNoise）已启用".to_owned(),
+            "adaptive-quality-v1" => "实验降噪后端已启用".to_owned(),
             "deepfilternet" | "deepfilternet-tract" | "deepfilternet-tract-worker" => {
-                "DeepFilterNet 已启用".to_owned()
+                "高质量降噪（DeepFilterNet 模型）已启用".to_owned()
             }
             backend => format!("{backend} 已启用"),
         };
@@ -1464,7 +1464,7 @@ fn noise_suppression_status_label(runtime_info: Option<&PipelineRuntimeInfo>) ->
 
     match suppressor.mode() {
         SuppressorMode::Bypass => "未启用降噪".to_owned(),
-        SuppressorMode::LowLatency => "格式不兼容，未启用低延迟降噪".to_owned(),
+        SuppressorMode::LowLatency => "RNNoise 不支持当前格式，已使用安全回退".to_owned(),
         SuppressorMode::HighQuality => "高质量后端不可用，未启用降噪".to_owned(),
     }
 }
@@ -2023,7 +2023,7 @@ mod tests {
 
         assert_eq!(
             noise_suppression_status_label(Some(&info)),
-            "RNNoise 已启用"
+            "低延迟降噪（RNNoise）已启用"
         );
         assert_eq!(suppression_strength_label(Some(&info)), "标准");
         assert_eq!(
@@ -2056,6 +2056,25 @@ mod tests {
     }
 
     #[test]
+    fn rnnoise_format_fallback_status_is_explicit() {
+        let info = PipelineRuntimeInfo::new(
+            clearline_core::AudioFrameFormat::new(44_100, 1),
+            clearline_core::AudioFrameFormat::new(44_100, 2),
+            clearline_core::SuppressorRuntimeInfo::new(
+                SuppressorMode::LowLatency,
+                "bypass-placeholder",
+                441,
+                false,
+            ),
+        );
+
+        assert_eq!(
+            noise_suppression_status_label(Some(&info)),
+            "RNNoise 不支持当前格式，已使用安全回退"
+        );
+    }
+
+    #[test]
     fn high_quality_processing_status_label_is_not_placeholder() {
         let info = PipelineRuntimeInfo::new(
             clearline_core::AudioFrameFormat::new(48_000, 1),
@@ -2071,7 +2090,7 @@ mod tests {
 
         assert_eq!(
             noise_suppression_status_label(Some(&info)),
-            "高质量降噪已启用"
+            "实验降噪后端已启用"
         );
         assert_eq!(suppression_strength_label(Some(&info)), "强力");
         assert_eq!(
@@ -2126,8 +2145,9 @@ mod tests {
         let warning = deepfilter_startup_warning(SuppressorMode::HighQuality, "missing-model-dir")
             .expect("invalid non-empty model path should produce a warning");
 
-        assert!(warning.contains("DeepFilterNet 模型目录无效"));
-        assert!(warning.contains("内置高质量后端"));
+        assert!(warning.contains("高质量模型不可用"));
+        assert!(warning.contains("回退到 RNNoise"));
+        assert!(!warning.contains("内置高质量"));
     }
 
     #[test]
@@ -2221,7 +2241,7 @@ mod tests {
 
         assert_eq!(
             noise_suppression_status_label(Some(&info)),
-            "DeepFilterNet 已启用"
+            "高质量降噪（DeepFilterNet 模型）已启用"
         );
     }
 
@@ -2246,7 +2266,7 @@ mod tests {
 
         assert_eq!(
             noise_suppression_status_label(Some(&info)),
-            "DeepFilterNet 已启用"
+            "高质量降噪（DeepFilterNet 模型）已启用"
         );
         assert_eq!(inference_health_label(Some(&info)), "稳定");
         assert_eq!(inference_latency_label(Some(&info)), "最近 7ms / 最大 11ms");
