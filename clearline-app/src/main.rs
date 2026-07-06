@@ -97,6 +97,60 @@ fn default_suppressor_mode() -> SuppressorMode {
     SuppressorMode::LowLatency
 }
 
+fn resolve_input_device_from_settings(
+    saved_id: Option<&str>,
+    saved_name: Option<&str>,
+    devices: &[AudioInputDevice],
+) -> Option<DeviceId> {
+    resolve_device_id_from_settings(
+        saved_id,
+        saved_name,
+        devices
+            .iter()
+            .map(|device| (device.id(), device.name(), device.is_default())),
+    )
+}
+
+fn resolve_output_device_from_settings(
+    saved_id: Option<&str>,
+    saved_name: Option<&str>,
+    devices: &[AudioOutputDevice],
+) -> Option<DeviceId> {
+    resolve_device_id_from_settings(
+        saved_id,
+        saved_name,
+        devices
+            .iter()
+            .map(|device| (device.id(), device.name(), device.is_default())),
+    )
+}
+
+fn resolve_device_id_from_settings<'a>(
+    saved_id: Option<&str>,
+    saved_name: Option<&str>,
+    devices: impl Iterator<Item = (&'a DeviceId, &'a str, bool)>,
+) -> Option<DeviceId> {
+    let devices = devices.collect::<Vec<_>>();
+
+    if let Some(saved_id) = saved_id.filter(|value| !value.trim().is_empty()) {
+        if let Some(device) = devices.iter().find(|device| device.0.as_str() == saved_id) {
+            return Some(device.0.clone());
+        }
+    }
+
+    if let Some(saved_name) = saved_name.filter(|value| !value.trim().is_empty()) {
+        if let Some(device) = devices.iter().find(|device| device.1 == saved_name) {
+            return Some(device.0.clone());
+        }
+    }
+
+    devices
+        .iter()
+        .find(|device| device.2)
+        .or_else(|| devices.first())
+        .map(|device| device.0.clone())
+}
+
 impl ClearLineApp {
     fn new() -> Self {
         let mut app = Self {
@@ -1413,6 +1467,66 @@ mod tests {
     #[test]
     fn default_suppressor_mode_is_low_latency() {
         assert_eq!(default_suppressor_mode(), SuppressorMode::LowLatency);
+    }
+
+    #[test]
+    fn restore_input_device_prefers_id_then_name_then_default() {
+        let devices = vec![
+            AudioInputDevice::new("default-id", "Default Mic", true),
+            AudioInputDevice::new("saved-id", "Saved Mic", false),
+            AudioInputDevice::new("name-id", "Name Mic", false),
+        ];
+
+        assert_eq!(
+            resolve_input_device_from_settings(Some("saved-id"), Some("Name Mic"), &devices)
+                .unwrap()
+                .as_str(),
+            "saved-id"
+        );
+        assert_eq!(
+            resolve_input_device_from_settings(Some("missing-id"), Some("Name Mic"), &devices)
+                .unwrap()
+                .as_str(),
+            "name-id"
+        );
+        assert_eq!(
+            resolve_input_device_from_settings(Some("missing-id"), Some("Missing Mic"), &devices)
+                .unwrap()
+                .as_str(),
+            "default-id"
+        );
+    }
+
+    #[test]
+    fn restore_output_device_prefers_id_then_name_then_default() {
+        let devices = vec![
+            AudioOutputDevice::new("default-out", "Default Speaker", true),
+            AudioOutputDevice::new("saved-out", "Saved Output", false),
+            AudioOutputDevice::new("name-out", "Name Output", false),
+        ];
+
+        assert_eq!(
+            resolve_output_device_from_settings(Some("saved-out"), Some("Name Output"), &devices)
+                .unwrap()
+                .as_str(),
+            "saved-out"
+        );
+        assert_eq!(
+            resolve_output_device_from_settings(Some("missing-out"), Some("Name Output"), &devices)
+                .unwrap()
+                .as_str(),
+            "name-out"
+        );
+        assert_eq!(
+            resolve_output_device_from_settings(
+                Some("missing-out"),
+                Some("Missing Output"),
+                &devices
+            )
+            .unwrap()
+            .as_str(),
+            "default-out"
+        );
     }
 
     #[test]

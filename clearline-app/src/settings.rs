@@ -60,6 +60,41 @@ fn default_suppression_strength() -> String {
     STRENGTH_BALANCED.to_owned()
 }
 
+pub fn suppressor_mode_to_setting(mode: clearline_core::SuppressorMode) -> &'static str {
+    match mode {
+        clearline_core::SuppressorMode::Bypass => MODE_LOW_LATENCY,
+        clearline_core::SuppressorMode::LowLatency => MODE_LOW_LATENCY,
+        clearline_core::SuppressorMode::HighQuality => MODE_HIGH_QUALITY,
+    }
+}
+
+pub fn suppressor_mode_from_setting(value: &str) -> clearline_core::SuppressorMode {
+    match value {
+        MODE_HIGH_QUALITY => clearline_core::SuppressorMode::HighQuality,
+        MODE_LOW_LATENCY => clearline_core::SuppressorMode::LowLatency,
+        _ => clearline_core::SuppressorMode::LowLatency,
+    }
+}
+
+pub fn suppression_strength_to_setting(
+    strength: clearline_core::SuppressionStrength,
+) -> &'static str {
+    match strength {
+        clearline_core::SuppressionStrength::Gentle => STRENGTH_GENTLE,
+        clearline_core::SuppressionStrength::Balanced => STRENGTH_BALANCED,
+        clearline_core::SuppressionStrength::Strong => STRENGTH_STRONG,
+    }
+}
+
+pub fn suppression_strength_from_setting(value: &str) -> clearline_core::SuppressionStrength {
+    match value {
+        STRENGTH_GENTLE => clearline_core::SuppressionStrength::Gentle,
+        STRENGTH_STRONG => clearline_core::SuppressionStrength::Strong,
+        STRENGTH_BALANCED => clearline_core::SuppressionStrength::Balanced,
+        _ => clearline_core::SuppressionStrength::Balanced,
+    }
+}
+
 #[derive(Debug)]
 pub enum SettingsError {
     Io(io::Error),
@@ -166,6 +201,48 @@ mod tests {
 
         assert_eq!(restored, settings);
     }
+
+    #[test]
+    fn settings_parse_modes_and_strengths_with_defaults() {
+        assert_eq!(
+            suppressor_mode_to_setting(clearline_core::SuppressorMode::LowLatency),
+            MODE_LOW_LATENCY
+        );
+        assert_eq!(
+            suppressor_mode_to_setting(clearline_core::SuppressorMode::HighQuality),
+            MODE_HIGH_QUALITY
+        );
+        assert_eq!(
+            suppressor_mode_from_setting(MODE_HIGH_QUALITY),
+            clearline_core::SuppressorMode::HighQuality
+        );
+        assert_eq!(
+            suppressor_mode_from_setting("unknown"),
+            clearline_core::SuppressorMode::LowLatency
+        );
+
+        assert_eq!(
+            suppression_strength_to_setting(clearline_core::SuppressionStrength::Gentle),
+            STRENGTH_GENTLE
+        );
+        assert_eq!(
+            suppression_strength_to_setting(clearline_core::SuppressionStrength::Balanced),
+            STRENGTH_BALANCED
+        );
+        assert_eq!(
+            suppression_strength_to_setting(clearline_core::SuppressionStrength::Strong),
+            STRENGTH_STRONG
+        );
+        assert_eq!(
+            suppression_strength_from_setting(STRENGTH_STRONG),
+            clearline_core::SuppressionStrength::Strong
+        );
+        assert_eq!(
+            suppression_strength_from_setting("unknown"),
+            clearline_core::SuppressionStrength::Balanced
+        );
+    }
+
     #[test]
     fn settings_store_loads_none_when_file_is_missing() {
         let path = unique_temp_settings_path("missing");
