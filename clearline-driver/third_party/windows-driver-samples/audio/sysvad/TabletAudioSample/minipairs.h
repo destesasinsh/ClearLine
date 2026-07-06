@@ -509,13 +509,11 @@ ENDPOINT_MINIPAIR MicArray3Miniports =
 static
 PENDPOINT_MINIPAIR  g_RenderEndpoints[] = 
 {
-    &SpeakerMiniports,
-    &SpeakerHpMiniports,
-    &HdmiMiniports,
-    &SpdifMiniports,
+    NULL,
 };
 
-#define g_cRenderEndpoints  (SIZEOF_ARRAY(g_RenderEndpoints))
+#define g_cRenderEndpoints  0
+#define g_EnableRenderEndpoints  0
 
 //=============================================================================
 //
@@ -525,9 +523,6 @@ static
 PENDPOINT_MINIPAIR  g_CaptureEndpoints[] = 
 {
     &MicInMiniports,
-    &MicArray1Miniports,
-    &MicArray2Miniports,
-    &MicArray3Miniports,
 };
 
 #define g_cCaptureEndpoints (SIZEOF_ARRAY(g_CaptureEndpoints))

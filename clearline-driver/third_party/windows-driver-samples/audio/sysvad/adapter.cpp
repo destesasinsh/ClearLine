@@ -853,19 +853,29 @@ InstallAllRenderFilters(
     )
 {
     NTSTATUS            ntStatus;
+#if g_EnableRenderEndpoints
     PENDPOINT_MINIPAIR* ppAeMiniports   = g_RenderEndpoints;
+#endif
     
     PAGED_CODE();
 
+#if g_EnableRenderEndpoints
     for(ULONG i = 0; i < g_cRenderEndpoints; ++i, ++ppAeMiniports)
     {
         ntStatus = InstallEndpointRenderFilters(_pDeviceObject, _pIrp, _pAdapterCommon, *ppAeMiniports);
         IF_FAILED_JUMP(ntStatus, Exit);
     }
+#else
+    UNREFERENCED_PARAMETER(_pDeviceObject);
+    UNREFERENCED_PARAMETER(_pIrp);
+    UNREFERENCED_PARAMETER(_pAdapterCommon);
+#endif
     
     ntStatus = STATUS_SUCCESS;
 
+#if g_EnableRenderEndpoints
 Exit:
+#endif
     return ntStatus;
 }
 

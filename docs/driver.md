@@ -26,7 +26,7 @@ Root\ClearLineVirtualAudio
 ClearLine Virtual Microphone
 ```
 
-当前 `.sys` 仍沿用 SYSVAD 的 `TabletAudioSample.sys` 构建产物。下一阶段会把源码从第三方目录复制到 ClearLine 自有目录后再重命名二进制、裁剪多余端点，并加入用户态 PCM 注入通道。
+当前 `.sys` 仍沿用 SYSVAD 的 `TabletAudioSample.sys` 构建产物。当前已把 SYSVAD 静态端点裁剪为单个 capture endpoint：`ClearLine Virtual Microphone`。下一阶段会把源码从第三方目录复制到 ClearLine 自有目录后再重命名二进制，并加入用户态 PCM 注入通道。
 
 ## 本机环境检查
 
@@ -175,6 +175,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\c
 
 预期能看到 `ClearLine Virtual Microphone` 或 `ROOT\CLEARLINEVIRTUALAUDIO` 相关设备。
 
+裁剪后的预期结果：
+
+- Windows 录音设备中只出现一个 `ClearLine Virtual Microphone`。
+- Windows 播放设备中不应再出现 ClearLine 输出设备。
+- `cargo run -p clearline-core --example list_devices` 的 input devices 中应出现一个 ClearLine 输入设备，output devices 中不应出现 ClearLine 输出设备。
+
 ## App Control / CodeIntegrity Code 52 处理
 
 如果设备安装后显示 `ProblemCode = 52`，并且 `check-device.ps1` 的 CodeIntegrity 事件包含：
@@ -234,7 +240,6 @@ error MSB8020: The build tools for WindowsApplicationForDrivers10.0 cannot be fo
 ## 后续任务
 
 1. 把 SYSVAD 源码从 third_party 复制到 ClearLine-owned driver 目录，正式重命名 driver service、binary、INF、resource 和 endpoint 字符串。
-2. 裁剪到只保留一个 capture endpoint：`ClearLine Virtual Microphone`。
-3. 增加用户态到驱动的数据通道，让 ClearLine Rust app 把降噪后的 PCM 写入驱动缓冲。
-4. 在 Rust app 中增加 `ClearLine Virtual Microphone` 输出后端，替代 VB-CABLE。
-5. 做 HLK / 签名发布链路。
+2. 增加用户态到驱动的数据通道，让 ClearLine Rust app 把降噪后的 PCM 写入驱动缓冲。
+3. 在 Rust app 中增加 `ClearLine Virtual Microphone` 输出后端，替代 VB-CABLE。
+4. 做 HLK / 签名发布链路。

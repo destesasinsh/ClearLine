@@ -55,6 +55,70 @@ foreach ($needle in $checks) {
     }
 }
 
+$forbiddenEndpointMarkers = @(
+    "KSNAME_WaveSpeaker",
+    "KSNAME_TopologySpeaker",
+    "KSNAME_WaveSpeakerHeadphone",
+    "KSNAME_TopologySpeakerHeadphone",
+    "KSNAME_WaveHdmi",
+    "KSNAME_TopologyHdmi",
+    "KSNAME_WaveSpdif",
+    "KSNAME_TopologySpdif",
+    "KSNAME_WaveMicArray1",
+    "KSNAME_TopologyMicArray1",
+    "KSNAME_WaveMicArray2",
+    "KSNAME_TopologyMicArray2",
+    "KSNAME_WaveMicArray3",
+    "KSNAME_TopologyMicArray3",
+    "KSNAME_WaveBthHfpSpeaker",
+    "KSNAME_TopologyBthHfpSpeaker",
+    "KSNAME_WaveBthHfpMic",
+    "KSNAME_TopologyBthHfpMic",
+    "KSNAME_WaveUsbHsSpeaker",
+    "KSNAME_TopologyUsbHsSpeaker",
+    "KSNAME_WaveUsbHsMic",
+    "KSNAME_TopologyUsbHsMic",
+    "KSCATEGORY_RENDER",
+    "ClearLine.WaveSpeaker",
+    "ClearLine.WaveHdmi",
+    "ClearLine.WaveSpdif",
+    "ClearLine.WaveMicArray",
+    "ClearLine.WaveBthHfp",
+    "ClearLine.WaveUsbHs"
+)
+foreach ($needle in $forbiddenEndpointMarkers) {
+    if ($inf.Contains($needle)) {
+        Write-Host "ClearLineVirtualAudio.inf must not register SYSVAD sample endpoint marker after single-mic trim: $needle"
+        exit 1
+    }
+}
+foreach ($needle in @("KSNAME_WaveMicIn", "KSNAME_TopologyMicIn", "ClearLine.I.WaveMicIn", "ClearLine.I.TopologyMicIn", "KSCATEGORY_CAPTURE")) {
+    if (-not $inf.Contains($needle)) {
+        Write-Host "ClearLineVirtualAudio.inf is missing required single mic marker: $needle"
+        exit 1
+    }
+}
+
+$miniPairsPath = Join-Path $Root "clearline-driver\third_party\windows-driver-samples\audio\sysvad\TabletAudioSample\minipairs.h"
+$miniPairs = Get-Content -LiteralPath $miniPairsPath -Raw
+$miniPairChecks = @(
+    "#define g_cRenderEndpoints  0",
+    "&MicInMiniports",
+    "#define g_cCaptureEndpoints (SIZEOF_ARRAY(g_CaptureEndpoints))"
+)
+foreach ($needle in $miniPairChecks) {
+    if (-not $miniPairs.Contains($needle)) {
+        Write-Host "minipairs.h is missing single-mic trim marker: $needle"
+        exit 1
+    }
+}
+foreach ($needle in @("&SpeakerMiniports", "&SpeakerHpMiniports", "&HdmiMiniports", "&SpdifMiniports", "&MicArray1Miniports", "&MicArray2Miniports", "&MicArray3Miniports")) {
+    if ($miniPairs.Contains($needle)) {
+        Write-Host "minipairs.h must not include extra SYSVAD endpoint in active arrays: $needle"
+        exit 1
+    }
+}
+
 $checkDeviceScriptPath = Join-Path $Root "clearline-driver\scripts\check-device.ps1"
 $checkDeviceScript = Get-Content -LiteralPath $checkDeviceScriptPath -Raw
 foreach ($needle in @("DEVPKEY_Device_ProblemStatus", "Microsoft-Windows-CodeIntegrity/Operational")) {
