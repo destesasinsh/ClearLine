@@ -37,6 +37,10 @@ pub struct PersistedSettings {
     pub wind_noise_reduction_enabled: bool,
     #[serde(default = "default_echo_cancellation_enabled")]
     pub echo_cancellation_enabled: bool,
+    #[serde(default = "default_noise_suppression_enabled")]
+    pub noise_suppression_enabled: bool,
+    #[serde(default)]
+    pub start_on_login_enabled: bool,
     #[serde(default)]
     pub deepfilter_model_dir: String,
 }
@@ -54,6 +58,8 @@ impl Default for PersistedSettings {
             suppression_strength: STRENGTH_BALANCED.to_owned(),
             wind_noise_reduction_enabled: false,
             echo_cancellation_enabled: true,
+            noise_suppression_enabled: true,
+            start_on_login_enabled: false,
             deepfilter_model_dir: String::new(),
         }
     }
@@ -76,6 +82,10 @@ fn default_output_target() -> String {
 }
 
 fn default_echo_cancellation_enabled() -> bool {
+    true
+}
+
+fn default_noise_suppression_enabled() -> bool {
     true
 }
 
@@ -201,6 +211,8 @@ mod tests {
         assert_eq!(settings.suppression_strength, "balanced");
         assert!(!settings.wind_noise_reduction_enabled);
         assert!(settings.echo_cancellation_enabled);
+        assert!(settings.noise_suppression_enabled);
+        assert!(!settings.start_on_login_enabled);
         assert!(settings.deepfilter_model_dir.is_empty());
     }
 
@@ -227,6 +239,8 @@ mod tests {
 
         assert_eq!(settings.suppressor_mode, MODE_HIGH_QUALITY);
         assert!(settings.echo_cancellation_enabled);
+        assert!(settings.noise_suppression_enabled);
+        assert!(!settings.start_on_login_enabled);
     }
 
     #[test]
@@ -242,6 +256,8 @@ mod tests {
             suppression_strength: "strong".to_owned(),
             wind_noise_reduction_enabled: true,
             echo_cancellation_enabled: true,
+            noise_suppression_enabled: false,
+            start_on_login_enabled: true,
             deepfilter_model_dir: r"E:\Dev\模型onnx".to_owned(),
         };
 

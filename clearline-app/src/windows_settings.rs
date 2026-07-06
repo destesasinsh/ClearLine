@@ -52,6 +52,14 @@ pub fn set_vb_cable_output_as_default_microphone() -> Result<(), WindowsSettings
     set_default_vb_cable_microphone()
 }
 
+pub fn set_start_on_login_enabled(enabled: bool) -> Result<(), WindowsSettingsError> {
+    set_startup_run_entry(enabled)
+}
+
+pub fn is_start_on_login_enabled() -> bool {
+    query_startup_run_entry()
+}
+
 #[cfg(windows)]
 fn open_settings_uri(uri: &str) -> Result<(), WindowsSettingsError> {
     std::process::Command::new("cmd")
@@ -88,6 +96,66 @@ fn set_default_vb_cable_microphone() -> Result<(), WindowsSettingsError> {
     }
 }
 
+#[cfg(windows)]
+fn set_startup_run_entry(enabled: bool) -> Result<(), WindowsSettingsError> {
+    let exe = std::env::current_exe()?;
+    let command = format!("\"{}\" --minimized", exe.display());
+    let status = if enabled {
+        std::process::Command::new("reg.exe")
+            .args([
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "ClearLine",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &command,
+                "/f",
+            ])
+            .status()?
+    } else {
+        std::process::Command::new("reg.exe")
+            .args([
+                "delete",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "ClearLine",
+                "/f",
+            ])
+            .status()?
+    };
+
+    if status.success() || !enabled {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("reg.exe exit status {status}")).into())
+    }
+}
+
+#[cfg(not(windows))]
+fn set_startup_run_entry(_enabled: bool) -> Result<(), WindowsSettingsError> {
+    Err(WindowsSettingsError::UnsupportedPlatform)
+}
+
+#[cfg(windows)]
+fn query_startup_run_entry() -> bool {
+    std::process::Command::new("reg.exe")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "ClearLine",
+        ])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(not(windows))]
+fn query_startup_run_entry() -> bool {
+    false
+}
+
 #[cfg(not(windows))]
 fn set_default_vb_cable_microphone() -> Result<(), WindowsSettingsError> {
     Err(WindowsSettingsError::UnsupportedPlatform)
@@ -116,5 +184,14 @@ mod tests {
         let error = set_vb_cable_output_as_default_microphone().unwrap_err();
 
         assert!(error.to_string().contains("仅 Windows 可用"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn startup_setting_reports_unsupported_platform() {
+        let error = set_start_on_login_enabled(true).unwrap_err();
+
+        assert!(error.to_string().contains("仅 Windows 可用"));
+        assert!(!is_start_on_login_enabled());
     }
 }

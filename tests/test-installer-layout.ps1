@@ -61,6 +61,9 @@ Assert-FileExists -Path $VbCableZip
 
 $build = Get-Content -LiteralPath $BuildScript -Raw
 foreach ($marker in @(
+    "cargo build -p clearline-app --release",
+    "target\release\clearline-app.exe",
+    "dist\ClearLine.exe",
     "cargo build -p clearline-installer-helper --release",
     "cargo build -p clearline-setup --release",
     "CLEARLINE_SETUP_STRICT_PAYLOAD",

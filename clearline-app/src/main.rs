@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod settings;
+mod tray;
 mod windows_settings;
 
 use std::{
@@ -29,12 +30,15 @@ const INITIAL_WINDOW_SIZE: [f32; 2] = [1085.0, 580.0];
 const MINIMUM_WINDOW_SIZE: [f32; 2] = [1085.0, 580.0];
 const PACKAGED_DEEPFILTER_MODEL_DIR: &str = "models/deepfilternet";
 const DEEPFILTER_MODEL_DIR_ENV: &str = "CLEARLINE_DF_MODEL_DIR";
+const MINIMIZED_ARG: &str = "--minimized";
 
 fn main() -> eframe::Result {
+    let start_minimized = start_minimized_from_args(env::args().skip(1));
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(initial_window_size())
-            .with_min_inner_size(minimum_window_size()),
+            .with_min_inner_size(minimum_window_size())
+            .with_visible(!start_minimized),
         ..Default::default()
     };
 
@@ -44,9 +48,14 @@ fn main() -> eframe::Result {
         Box::new(|cc| {
             configure_fonts(&cc.egui_ctx);
             configure_style(&cc.egui_ctx);
-            Ok(Box::new(ClearLineApp::new()))
+            Ok(Box::new(ClearLineApp::new(&cc.egui_ctx)))
         }),
     )
+}
+
+fn start_minimized_from_args(args: impl IntoIterator<Item = String>) -> bool {
+    args.into_iter()
+        .any(|arg| matches!(arg.as_str(), MINIMIZED_ARG | "--hidden" | "/minimized"))
 }
 
 fn initial_window_size() -> [f32; 2] {
@@ -64,9 +73,11 @@ struct ClearLineApp {
     selected_device_id: Option<DeviceId>,
     selected_output_device_id: Option<DeviceId>,
     suppressor_mode: SuppressorModeSelection,
+    noise_suppression_enabled: bool,
     suppression_strength: SuppressionStrength,
     wind_noise_reduction_enabled: bool,
     echo_cancellation_enabled: bool,
+    start_on_login_enabled: bool,
     selected_tab: AppTab,
     pipeline: AudioPipeline,
     input_level: f32,
@@ -74,6 +85,7 @@ struct ClearLineApp {
     settings_store: Option<SettingsStore>,
     pending_settings: Option<PersistedSettings>,
     settings_loaded: bool,
+    tray: Option<tray::TrayController>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -185,7 +197,7 @@ fn resolve_device_id_from_settings<'a>(
 }
 
 impl ClearLineApp {
-    fn new() -> Self {
+    fn new(ctx: &egui::Context) -> Self {
         let (settings_store, pending_settings, status_message, settings_loaded) =
             match SettingsStore::new() {
                 Ok(store) => match store.load() {
@@ -219,7 +231,9 @@ impl ClearLineApp {
             status_message,
             settings_loaded,
         );
+        app.tray = tray::TrayController::install(ctx.clone());
         app.refresh_devices();
+        app.start_on_login_enabled = windows_settings::is_start_on_login_enabled();
         app
     }
 
@@ -236,9 +250,11 @@ impl ClearLineApp {
             selected_device_id: None,
             selected_output_device_id: None,
             suppressor_mode: SuppressorModeSelection(default_suppressor_mode()),
+            noise_suppression_enabled: true,
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
             echo_cancellation_enabled: true,
+            start_on_login_enabled: false,
             selected_tab: default_app_tab(),
             pipeline: AudioPipeline::new(),
             input_level: 0.0,
@@ -246,6 +262,7 @@ impl ClearLineApp {
             settings_store,
             pending_settings,
             settings_loaded,
+            tray: None,
         }
     }
 
@@ -354,6 +371,8 @@ impl ClearLineApp {
         self.suppression_strength =
             suppression_strength_from_setting(&settings.suppression_strength);
         self.wind_noise_reduction_enabled = settings.wind_noise_reduction_enabled;
+        self.noise_suppression_enabled = settings.noise_suppression_enabled;
+        self.start_on_login_enabled = settings.start_on_login_enabled;
         self.echo_cancellation_enabled = if is_legacy_settings {
             true
         } else {
@@ -410,8 +429,26 @@ impl ClearLineApp {
                 .to_owned(),
             wind_noise_reduction_enabled: self.wind_noise_reduction_enabled,
             echo_cancellation_enabled: self.echo_cancellation_enabled,
+            noise_suppression_enabled: self.noise_suppression_enabled,
+            start_on_login_enabled: self.start_on_login_enabled,
             deepfilter_model_dir: String::new(),
         }
+    }
+
+    fn effective_suppressor_mode(&self) -> SuppressorMode {
+        if self.noise_suppression_enabled {
+            self.suppressor_mode.value()
+        } else {
+            SuppressorMode::Bypass
+        }
+    }
+
+    fn apply_runtime_change_if_running(&mut self) {
+        if !self.pipeline.state().is_running() {
+            return;
+        }
+        self.pipeline.stop();
+        self.start_pipeline();
     }
 
     fn save_settings_after_user_change(&mut self) {
@@ -444,7 +481,7 @@ impl ClearLineApp {
                 "未找到 VB-CABLE 输出端点（CABLE Input 或 CABLE In 16 Ch）。请先安装 VB-CABLE，或重新运行 ClearLine 安装器。".to_owned();
             return;
         };
-        let mode = self.suppressor_mode.value();
+        let mode = self.effective_suppressor_mode();
         let output_label = vb_cable_render_device_name();
         let model_status = packaged_deepfilter_model_status();
         let mut config = AudioPipelineConfig::new(device_id, output_device_id, mode)
@@ -502,6 +539,7 @@ impl ClearLineApp {
 
 impl eframe::App for ClearLineApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.handle_close_to_tray(ui.ctx());
         self.sync_pipeline_level();
         if self.pipeline.state().is_running() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -526,6 +564,14 @@ impl eframe::App for ClearLineApp {
 }
 
 impl ClearLineApp {
+    fn handle_close_to_tray(&mut self, ctx: &egui::Context) {
+        if self.tray.is_some() && ctx.input(|input| input.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.status_message = "已最小化到系统托盘，双击托盘图标可恢复窗口".to_owned();
+        }
+    }
+
     fn desktop_content(&mut self, ui: &mut egui::Ui) {
         match self.selected_tab {
             AppTab::Device => self.device_tab(ui),
@@ -637,39 +683,37 @@ impl ClearLineApp {
 
     fn device_card(&mut self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
-            let is_running = self.pipeline.state().is_running();
             ui.set_min_width(ui.available_width());
             section_title(ui, "输入麦克风", "选择需要降噪的真实录音设备");
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
                 let devices = self.devices.clone();
-                ui.add_enabled_ui(!is_running, |ui| {
-                    egui::ComboBox::from_id_salt("input-device-selector")
-                        .width(ui.available_width() - 92.0)
-                        .selected_text(self.selected_device_label())
-                        .show_ui(ui, |ui| {
-                            for device in devices {
-                                let is_selected =
-                                    self.selected_device_id.as_ref() == Some(device.id());
-                                if ui
-                                    .selectable_label(is_selected, device_label(&device))
-                                    .clicked()
-                                {
-                                    self.selected_device_id = Some(device.id().clone());
-                                    self.save_settings_after_user_change();
-                                }
+                egui::ComboBox::from_id_salt("input-device-selector")
+                    .width(ui.available_width() - 92.0)
+                    .selected_text(self.selected_device_label())
+                    .show_ui(ui, |ui| {
+                        for device in devices {
+                            let is_selected = self.selected_device_id.as_ref() == Some(device.id());
+                            if ui
+                                .selectable_label(is_selected, device_label(&device))
+                                .clicked()
+                            {
+                                self.selected_device_id = Some(device.id().clone());
+                                self.save_settings_after_user_change();
+                                self.apply_runtime_change_if_running();
                             }
-                        });
-                });
+                        }
+                    });
 
                 let refresh_button = egui::Button::new(RichText::new("刷新").color(ios_blue()))
                     .fill(ios_control_fill())
                     .stroke(Stroke::NONE)
                     .corner_radius(12)
                     .min_size(Vec2::new(72.0, 30.0));
-                if ui.add_enabled(!is_running, refresh_button).clicked() {
+                if ui.add(refresh_button).clicked() {
                     self.refresh_devices();
+                    self.apply_runtime_change_if_running();
                 }
             });
         });
@@ -749,6 +793,33 @@ impl ClearLineApp {
             ui.add_space(10.0);
 
             ui.horizontal(|ui| {
+                let selected = self.noise_suppression_enabled;
+                let button = egui::Button::new(
+                    RichText::new(noise_suppression_config_label(selected))
+                        .size(14.0)
+                        .color(if selected { Color32::WHITE } else { ios_text() }),
+                )
+                .fill(if selected {
+                    Color32::from_rgb(52, 199, 89)
+                } else {
+                    ios_control_fill()
+                })
+                .stroke(Stroke::NONE)
+                .corner_radius(18)
+                .min_size(Vec2::new(132.0, 36.0));
+
+                if ui.add(button).clicked() {
+                    self.noise_suppression_enabled = !self.noise_suppression_enabled;
+                    self.save_settings_after_user_change();
+                    self.apply_runtime_change_if_running();
+                }
+
+                ui.add_space(8.0);
+                self.startup_toggle(ui);
+            });
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
                 for strength in SuppressionStrength::ALL {
                     let selected = self.suppression_strength == strength;
                     let button = egui::Button::new(
@@ -765,9 +836,10 @@ impl ClearLineApp {
                     .corner_radius(18)
                     .min_size(Vec2::new(82.0, 34.0));
 
-                    if ui.add_enabled(!is_running, button).clicked() {
+                    if ui.add(button).clicked() {
                         self.suppression_strength = strength;
                         self.save_settings_after_user_change();
+                        self.apply_runtime_change_if_running();
                     }
                 }
             });
@@ -777,7 +849,43 @@ impl ClearLineApp {
         });
     }
 
+    fn startup_toggle(&mut self, ui: &mut egui::Ui) {
+        let selected = self.start_on_login_enabled;
+        let button = egui::Button::new(
+            RichText::new(start_on_login_config_label(selected))
+                .size(14.0)
+                .color(if selected { Color32::WHITE } else { ios_text() }),
+        )
+        .fill(if selected {
+            Color32::from_rgb(52, 199, 89)
+        } else {
+            ios_control_fill()
+        })
+        .stroke(Stroke::NONE)
+        .corner_radius(18)
+        .min_size(Vec2::new(132.0, 36.0));
+
+        if ui.add(button).clicked() {
+            let enabled = !self.start_on_login_enabled;
+            match windows_settings::set_start_on_login_enabled(enabled) {
+                Ok(()) => {
+                    self.start_on_login_enabled = enabled;
+                    self.save_settings_after_user_change();
+                    self.status_message = if enabled {
+                        "已开启开机自启动".to_owned()
+                    } else {
+                        "已关闭开机自启动".to_owned()
+                    };
+                }
+                Err(error) => {
+                    self.status_message = format!("开机自启动设置失败：{error}");
+                }
+            }
+        }
+    }
+
     fn auxiliary_toggles_row(&mut self, ui: &mut egui::Ui, is_running: bool) {
+        let _ = is_running;
         ui.horizontal(|ui| {
             {
                 let selected = self.wind_noise_reduction_enabled;
@@ -795,9 +903,10 @@ impl ClearLineApp {
                 .corner_radius(18)
                 .min_size(Vec2::new(150.0, 36.0));
 
-                if ui.add_enabled(!is_running, button).clicked() {
+                if ui.add(button).clicked() {
                     self.wind_noise_reduction_enabled = !self.wind_noise_reduction_enabled;
                     self.save_settings_after_user_change();
+                    self.apply_runtime_change_if_running();
                 }
             }
 
@@ -819,9 +928,10 @@ impl ClearLineApp {
                 .corner_radius(18)
                 .min_size(Vec2::new(132.0, 36.0));
 
-                if ui.add_enabled(!is_running, button).clicked() {
+                if ui.add(button).clicked() {
                     self.echo_cancellation_enabled = !self.echo_cancellation_enabled;
                     self.save_settings_after_user_change();
+                    self.apply_runtime_change_if_running();
                 }
             }
         });
@@ -1678,6 +1788,22 @@ fn mode_label(mode: SuppressorMode) -> &'static str {
     }
 }
 
+fn noise_suppression_config_label(enabled: bool) -> &'static str {
+    if enabled {
+        "降噪：开启"
+    } else {
+        "降噪：关闭"
+    }
+}
+
+fn start_on_login_config_label(enabled: bool) -> &'static str {
+    if enabled {
+        "开机自启动：开"
+    } else {
+        "开机自启动：关"
+    }
+}
+
 fn selected_strength_label(strength: SuppressionStrength) -> &'static str {
     strength_button_label(strength)
 }
@@ -1872,6 +1998,8 @@ mod tests {
         app.suppression_strength = clearline_core::SuppressionStrength::Strong;
         app.wind_noise_reduction_enabled = true;
         app.echo_cancellation_enabled = true;
+        app.noise_suppression_enabled = false;
+        app.start_on_login_enabled = true;
 
         let settings = app.persisted_settings_snapshot();
 
@@ -1883,10 +2011,53 @@ mod tests {
         assert_eq!(settings.suppression_strength, settings::STRENGTH_STRONG);
         assert!(settings.wind_noise_reduction_enabled);
         assert!(settings.echo_cancellation_enabled);
+        assert!(!settings.noise_suppression_enabled);
+        assert!(settings.start_on_login_enabled);
         assert!(
             settings.deepfilter_model_dir.is_empty(),
             "DeepFilterNet 模型目录由安装包提供，不再保存 UI 手填路径"
         );
+    }
+
+    #[test]
+    fn disabling_noise_suppression_uses_bypass_pipeline_mode() {
+        let mut app = ClearLineApp::new_without_loading_settings_for_tests();
+
+        assert_eq!(app.effective_suppressor_mode(), SuppressorMode::HighQuality);
+        app.noise_suppression_enabled = false;
+        assert_eq!(app.effective_suppressor_mode(), SuppressorMode::Bypass);
+    }
+
+    #[test]
+    fn runtime_control_changes_request_pipeline_restart_when_running() {
+        let source = include_str!("main.rs");
+        let device_card = source
+            .split("fn device_card")
+            .nth(1)
+            .and_then(|rest| rest.split("fn sound_settings_card").next())
+            .expect("device_card section exists");
+        let mode_card = source
+            .split("fn mode_card")
+            .nth(1)
+            .and_then(|rest| rest.split("fn level_card").next())
+            .expect("mode_card section exists");
+
+        assert!(!device_card.contains("add_enabled_ui(!is_running"));
+        assert!(!device_card.contains("add_enabled(!is_running"));
+        assert!(device_card.contains("self.apply_runtime_change_if_running();"));
+        assert!(mode_card.contains("self.apply_runtime_change_if_running();"));
+    }
+
+    #[test]
+    fn app_sources_include_tray_and_startup_controls() {
+        let source = include_str!("main.rs");
+
+        assert!(source.contains("mod tray;"));
+        assert!(source.contains("close_requested()"));
+        assert!(source.contains("ViewportCommand::CancelClose"));
+        assert!(source.contains("ViewportCommand::Visible(false)"));
+        assert!(source.contains("start_on_login_enabled"));
+        assert!(source.contains("开机自启动"));
     }
 
     #[test]
@@ -1949,6 +2120,8 @@ mod tests {
             suppression_strength: settings::STRENGTH_BALANCED.to_owned(),
             wind_noise_reduction_enabled: false,
             echo_cancellation_enabled: false,
+            noise_suppression_enabled: true,
+            start_on_login_enabled: false,
             deepfilter_model_dir: String::new(),
         });
 
@@ -2027,15 +2200,16 @@ mod tests {
     }
 
     #[test]
-    fn runtime_sensitive_controls_are_disabled_in_source() {
+    fn runtime_sensitive_controls_apply_live_in_source() {
         let source = include_str!("main.rs");
         let production_source = source
             .split("#[cfg(test)]\nmod tests")
             .next()
             .expect("production source section exists");
 
-        assert!(production_source.contains("ui.add_enabled_ui(!is_running, |ui|"));
-        assert!(production_source.contains("ui.add_enabled(!is_running, button)"));
+        assert!(!production_source.contains("ui.add_enabled_ui(!is_running, |ui|"));
+        assert!(!production_source.contains("ui.add_enabled(!is_running, button)"));
+        assert!(production_source.contains("apply_runtime_change_if_running"));
         assert!(!production_source.contains("TextEdit::singleline"));
     }
 

@@ -13,6 +13,8 @@ $ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $InstallerRoot = Resolve-Path (Join-Path $ScriptRoot "..")
 $RepoRoot = Resolve-Path (Join-Path $InstallerRoot "..")
 $OutputDir = Join-Path $RepoRoot "artifacts\installer"
+$AppExe = Join-Path $RepoRoot "target\release\clearline-app.exe"
+$DistAppExe = Join-Path $RepoRoot "dist\ClearLine.exe"
 $HelperExe = Join-Path $RepoRoot "target\release\clearline-installer-helper.exe"
 $SetupExe = Join-Path $RepoRoot "target\release\clearline-setup.exe"
 $OutputSetupExe = Join-Path $OutputDir "ClearLineSetup.exe"
@@ -20,6 +22,14 @@ $ArtifactVerifier = Join-Path $ScriptRoot "verify-installer-artifact.ps1"
 
 Push-Location $RepoRoot
 try {
+    $appBuildCommand = "cargo build -p clearline-app --release"
+    Write-Host $appBuildCommand
+    & cargo build -p clearline-app --release
+    if ($LASTEXITCODE -ne 0) { throw "cargo build for clearline-app failed with exit code $LASTEXITCODE" }
+    Assert-File $AppExe
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $DistAppExe) | Out-Null
+    Copy-Item -LiteralPath $AppExe -Destination $DistAppExe -Force
+
     $helperBuildCommand = "cargo build -p clearline-installer-helper --release"
     Write-Host $helperBuildCommand
     & cargo build -p clearline-installer-helper --release

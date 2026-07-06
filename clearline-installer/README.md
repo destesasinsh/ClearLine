@@ -9,6 +9,8 @@ The installer embeds:
 - official basic `third_party/vb-cable/VBCABLE_Driver_Pack45.zip`
 - `target/release/clearline-installer-helper.exe`
 
+`build-installer.ps1` builds `clearline-app` first and copies `target\release\clearline-app.exe` to `dist\ClearLine.exe`, so the generated installer uses the latest app binary.
+
 Current backend: `vb-cable`.
 
 - ClearLine uses VB-Audio VB-CABLE as the virtual audio device.
