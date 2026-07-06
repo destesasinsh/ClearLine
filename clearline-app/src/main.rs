@@ -703,6 +703,14 @@ impl ClearLineApp {
             info_row(ui, "输出格式", output_format_label(runtime_info));
             ui.add_space(6.0);
             info_row(ui, "帧大小", frame_size_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(ui, "推理状态", inference_health_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(ui, "推理延迟", inference_latency_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(ui, "推理队列", inference_queue_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(ui, "推理丢帧", inference_drop_label(runtime_info));
         });
     }
 
@@ -1147,7 +1155,9 @@ fn noise_suppression_status_label(runtime_info: Option<&PipelineRuntimeInfo>) ->
         return match suppressor.backend_name() {
             "nnnoiseless-rnnoise" => "RNNoise 已启用".to_owned(),
             "adaptive-quality-v1" => "高质量降噪已启用".to_owned(),
-            "deepfilternet" | "deepfilternet-tract" => "DeepFilterNet 已启用".to_owned(),
+            "deepfilternet" | "deepfilternet-tract" | "deepfilternet-tract-worker" => {
+                "DeepFilterNet 已启用".to_owned()
+            }
             backend => format!("{backend} 已启用"),
         };
     }
@@ -1194,6 +1204,70 @@ fn frame_size_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
     } else {
         format!("{frame_size_samples} samples")
     }
+}
+
+fn inference_health_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    let Some(diagnostics) = runtime_info.and_then(|info| info.suppressor().worker_diagnostics())
+    else {
+        return "未使用后台推理".to_owned();
+    };
+
+    if diagnostics.is_degraded() || diagnostics.inference_errors() > 0 {
+        "已降级".to_owned()
+    } else if diagnostics.late_output_frames() > 0
+        || diagnostics.dropped_input_frames() > 0
+        || diagnostics.dropped_output_frames() > 0
+    {
+        "推理偏慢".to_owned()
+    } else {
+        "稳定".to_owned()
+    }
+}
+
+fn inference_latency_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    let Some(diagnostics) = runtime_info.and_then(|info| info.suppressor().worker_diagnostics())
+    else {
+        return "未使用后台推理".to_owned();
+    };
+
+    match (
+        diagnostics.last_inference_time_ms(),
+        diagnostics.max_inference_time_ms(),
+    ) {
+        (Some(last), Some(max)) => format!("最近 {last}ms / 最大 {max}ms"),
+        (Some(last), None) => format!("最近 {last}ms / 最大 --"),
+        (None, Some(max)) => format!("最近 -- / 最大 {max}ms"),
+        (None, None) => "等待首帧".to_owned(),
+    }
+}
+
+fn inference_queue_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    let Some(diagnostics) = runtime_info.and_then(|info| info.suppressor().worker_diagnostics())
+    else {
+        return "未使用后台推理".to_owned();
+    };
+
+    format!(
+        "输入 {}/{} · 输出 {}/{}",
+        diagnostics.pending_input_frames(),
+        diagnostics.input_queue_capacity(),
+        diagnostics.pending_output_frames(),
+        diagnostics.output_queue_capacity()
+    )
+}
+
+fn inference_drop_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    let Some(diagnostics) = runtime_info.and_then(|info| info.suppressor().worker_diagnostics())
+    else {
+        return "未使用后台推理".to_owned();
+    };
+
+    format!(
+        "输入丢弃 {} · 输出丢弃 {} · 迟到 {}",
+        diagnostics.dropped_input_frames(),
+        diagnostics.dropped_output_frames(),
+        diagnostics.late_output_frames()
+    )
 }
 
 fn ios_progress_bar(ui: &mut egui::Ui, value: f32) {
@@ -1613,6 +1687,76 @@ mod tests {
             noise_suppression_status_label(Some(&info)),
             "DeepFilterNet 已启用"
         );
+    }
+
+    #[test]
+    fn deepfilternet_worker_status_reports_real_backend() {
+        let info = PipelineRuntimeInfo::new(
+            clearline_core::AudioFrameFormat::new(48_000, 1),
+            clearline_core::AudioFrameFormat::new(48_000, 2),
+            clearline_core::SuppressorRuntimeInfo::new(
+                SuppressorMode::HighQuality,
+                "deepfilternet-tract-worker",
+                480,
+                true,
+            )
+            .with_strength(clearline_core::SuppressionStrength::Balanced)
+            .with_worker_diagnostics(
+                clearline_core::SuppressorWorkerDiagnostics::new(3, 1, 3, 0)
+                    .with_last_inference_time_ms(7)
+                    .with_max_inference_time_ms(11),
+            ),
+        );
+
+        assert_eq!(
+            noise_suppression_status_label(Some(&info)),
+            "DeepFilterNet 已启用"
+        );
+        assert_eq!(inference_health_label(Some(&info)), "稳定");
+        assert_eq!(inference_latency_label(Some(&info)), "最近 7ms / 最大 11ms");
+        assert_eq!(inference_queue_label(Some(&info)), "输入 1/3 · 输出 0/3");
+        assert_eq!(
+            inference_drop_label(Some(&info)),
+            "输入丢弃 0 · 输出丢弃 0 · 迟到 0"
+        );
+    }
+
+    #[test]
+    fn deepfilternet_worker_status_reports_slow_or_degraded_state() {
+        let slow_info = PipelineRuntimeInfo::new(
+            clearline_core::AudioFrameFormat::new(48_000, 1),
+            clearline_core::AudioFrameFormat::new(48_000, 2),
+            clearline_core::SuppressorRuntimeInfo::new(
+                SuppressorMode::HighQuality,
+                "deepfilternet-tract-worker",
+                480,
+                true,
+            )
+            .with_worker_diagnostics(
+                clearline_core::SuppressorWorkerDiagnostics::new(3, 3, 3, 2)
+                    .with_late_output_frames(4)
+                    .with_last_inference_time_ms(35)
+                    .with_max_inference_time_ms(42),
+            ),
+        );
+        assert_eq!(inference_health_label(Some(&slow_info)), "推理偏慢");
+
+        let degraded_info = PipelineRuntimeInfo::new(
+            clearline_core::AudioFrameFormat::new(48_000, 1),
+            clearline_core::AudioFrameFormat::new(48_000, 2),
+            clearline_core::SuppressorRuntimeInfo::new(
+                SuppressorMode::HighQuality,
+                "deepfilternet-tract-worker",
+                480,
+                true,
+            )
+            .with_worker_diagnostics(
+                clearline_core::SuppressorWorkerDiagnostics::new(3, 0, 3, 0)
+                    .with_inference_errors(1)
+                    .with_degraded(true),
+            ),
+        );
+        assert_eq!(inference_health_label(Some(&degraded_info)), "已降级");
     }
 
     #[test]
