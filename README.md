@@ -163,7 +163,14 @@ dist/ClearLine.exe
 
 ### 自包含安装器
 
-ClearLine 的安装器项目位于 `clearline-setup/` 和 `clearline-installer/`。当前主路径是 Rust 原生自包含安装器：生成的 `ClearLineSetup.exe` 已内嵌主程序、DeepFilterNet 模型、官方基础版 VB-Audio VB-CABLE zip 包和原生 `clearline-installer-helper.exe`。用户运行这一个 exe 即可安装，不需要安装第三方安装器、PowerShell 模块或 ClearLine 自研驱动测试签名环境。
+ClearLine 的安装器项目位于 `clearline-setup/` 和 `clearline-installer/`。当前主路径是 Rust 原生自包含安装器：生成的 `ClearLineSetup.exe` 已内嵌主程序、DeepFilterNet 模型、官方基础版 VB-Audio VB-CABLE zip 包和原生 `clearline-installer-helper.exe`。用户双击这一个 exe 即可安装，不需要安装第三方安装器、PowerShell 模块或 ClearLine 自研驱动测试签名环境。
+
+普通用户安装体验：
+
+- 双击 `ClearLineSetup.exe` 会显示安装界面，用户可以使用默认路径或选择其他安装路径。
+- 安装器会触发 UAC，因为需要安装/绑定 VB-CABLE 驱动。
+- 安装完成后，开始菜单会有 `ClearLine` 和 `卸载 ClearLine` 两个入口。
+- 安装目录的 `installer\ClearLineUninstall.exe` 是可双击卸载程序；Windows “应用和功能”也会显示 ClearLine 的卸载入口。
 
 当前发布后端是 `vb-cable`：
 
@@ -196,7 +203,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 artifacts\installer\ClearLineSetup.exe
 ```
 
-从非管理员命令行启动安装器时，安装器会触发 UAC，并等待提升后的安装/卸载进程结束后再返回退出码，便于开发期脚本验证真实结果：
+从非管理员命令行启动静默安装时，安装器会触发 UAC，并等待提升后的安装/卸载进程结束后再返回退出码，便于开发期脚本验证真实结果：
 
 ```powershell
 .\artifacts\installer\ClearLineSetup.exe --quiet
@@ -220,10 +227,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 
 卸载器行为：
 
-- 从 Windows “应用和功能”卸载或运行 `ClearLineSetup.exe --uninstall` 时，会询问是否同时卸载 VB-CABLE。
-- 静默卸载默认保留 VB-CABLE：`ClearLineSetup.exe --uninstall --quiet`。
-- 静默卸载并移除 VB-CABLE：`ClearLineSetup.exe --uninstall --quiet --remove-vb-cable`。
-- 静默卸载并明确保留 VB-CABLE：`ClearLineSetup.exe --uninstall --quiet --keep-vb-cable`。
+- 从开始菜单点击“卸载 ClearLine”、双击 `installer\ClearLineUninstall.exe`、从 Windows “应用和功能”卸载或运行 `ClearLineSetup.exe --uninstall` 时，会询问是否同时卸载 VB-CABLE。
+- 静默卸载默认保留 VB-CABLE：`"C:\Program Files\ClearLine\installer\ClearLineUninstall.exe" --quiet`。
+- 静默卸载并移除 VB-CABLE：`"C:\Program Files\ClearLine\installer\ClearLineUninstall.exe" --quiet --remove-vb-cable`。
+- 静默卸载并明确保留 VB-CABLE：`"C:\Program Files\ClearLine\installer\ClearLineUninstall.exe" --quiet --keep-vb-cable`。
 
 安装器运行完成后，可以验证已安装状态：
 

@@ -34,6 +34,7 @@ if (-not $AppDir) {
 Assert-Directory $AppDir
 Assert-File (Join-Path $AppDir "ClearLine.exe")
 Assert-File (Join-Path $AppDir "installer\clearline-installer-helper.exe")
+Assert-File (Join-Path $AppDir "installer\ClearLineUninstall.exe")
 
 foreach ($name in @("enc.onnx", "erb_dec.onnx", "df_dec.onnx", "config.ini")) {
     Assert-File (Join-Path $AppDir "models\deepfilternet\$name")
@@ -58,5 +59,7 @@ foreach ($entry in $entries) {
 
 $shortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\ClearLine\ClearLine.url"
 Assert-File $shortcut
+$uninstallShortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\ClearLine\卸载 ClearLine.url"
+Assert-File $uninstallShortcut
 
 Write-Host "ClearLine installed verification OK: $AppDir"

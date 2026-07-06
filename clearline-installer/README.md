@@ -1,6 +1,6 @@
 # ClearLine self-contained installer
 
-This directory contains build and verification scripts for the native Rust ClearLine installer. The generated installer is a single self-contained `ClearLineSetup.exe` and does not require users to install any external setup runtime.
+This directory contains build and verification scripts for the native Rust ClearLine installer. The generated installer is a single self-contained `ClearLineSetup.exe` and does not require users to install any external setup runtime. Double-clicking `ClearLineSetup.exe` shows a native install flow where users can keep the default path or choose another install directory.
 
 The installer embeds:
 
@@ -18,11 +18,11 @@ Current backend: `vb-cable`.
 - User applications should select `CABLE Output` as the microphone.
 - Setup saves the current Windows default render/capture endpoints before VB-CABLE installation and restores them afterwards so Windows does not silently leave VB-CABLE as the default speaker or microphone.
 
-At install time, `ClearLineSetup.exe` elevates with UAC when needed, extracts the embedded payload to `%ProgramFiles%\ClearLine`, registers uninstall information, creates a Start Menu entry, extracts the official VB-CABLE zip without modifying its `.inf`, `.sys`, or `.cat` files, and calls the native helper to create/bind one `VBAudioVACWDM` root-enumerated VB-CABLE device when `CABLE Input` / `CABLE Output` are not already present.
+At install time, `ClearLineSetup.exe` elevates with UAC when needed, extracts the embedded payload to the selected install directory, registers uninstall information, creates Start Menu entries for `ClearLine` and `卸载 ClearLine`, writes a double-clickable `installer\ClearLineUninstall.exe`, extracts the official VB-CABLE zip without modifying its `.inf`, `.sys`, or `.cat` files, and calls the native helper to create/bind one `VBAudioVACWDM` root-enumerated VB-CABLE device when `CABLE Input` / `CABLE Output` are not already present.
 
 The single-device rule applies to the root-enumerated VB-CABLE driver devnode. Windows still exposes render/capture `AudioEndpoint` entries for that one devnode; those `SWD\MMDEVAPI` endpoints are expected and are not additional ClearLine-created root devices.
 
-At uninstall time, the installed setup exe removes registry/shortcut entries and deletes the install directory. GUI uninstall asks whether to remove VB-CABLE too. Quiet uninstall keeps VB-CABLE unless `--remove-vb-cable` is passed.
+At uninstall time, the installed `ClearLineUninstall.exe`, Windows Apps & Features entry, or Start Menu uninstall entry removes registry/shortcut entries and deletes the install directory. GUI uninstall asks whether to remove VB-CABLE too. Quiet uninstall keeps VB-CABLE unless `--remove-vb-cable` is passed.
 
 ## Validate payload without building the installer
 
@@ -47,6 +47,8 @@ When launched from a non-administrator command prompt, the setup exe triggers UA
 ```powershell
 .\artifacts\installer\ClearLineSetup.exe --quiet
 ```
+
+For normal manual testing, double-click `artifacts\installer\ClearLineSetup.exe` and use the native path prompt instead of `--quiet`.
 
 The build script automatically verifies the generated artifact. You can also run artifact verification manually:
 
@@ -88,11 +90,11 @@ Quiet uninstall variants:
 
 ```powershell
 # Keep VB-CABLE, the default quiet-uninstall behavior.
-"C:\Program Files\ClearLine\installer\ClearLineSetup.exe" --uninstall --quiet --keep-vb-cable
+"C:\Program Files\ClearLine\installer\ClearLineUninstall.exe" --quiet --keep-vb-cable
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-uninstalled-clearline.ps1 -ExpectVbCablePresent
 
 # Remove VB-CABLE too.
-"C:\Program Files\ClearLine\installer\ClearLineSetup.exe" --uninstall --quiet --remove-vb-cable
+"C:\Program Files\ClearLine\installer\ClearLineUninstall.exe" --quiet --remove-vb-cable
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-uninstalled-clearline.ps1 -ExpectVbCableRemoved
 ```
 

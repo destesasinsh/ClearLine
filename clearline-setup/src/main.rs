@@ -21,6 +21,7 @@ mod payload {
 const APP_NAME: &str = "ClearLine";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const SETUP_EXE_NAME: &str = "ClearLineSetup.exe";
+const UNINSTALL_EXE_NAME: &str = "ClearLineUninstall.exe";
 const HELPER_RELATIVE_PATH: &str = "installer/clearline-installer-helper.exe";
 const VB_CABLE_PAYLOAD_DIR: &str = "virtual-audio/vb-cable";
 const VB_CABLE_ZIP_NAME: &str = "VBCABLE_Driver_Pack45.zip";
@@ -95,7 +96,8 @@ fn main() {
 }
 
 fn run() -> Result<()> {
-    let command = parse_args(env::args().skip(1))?;
+    let current_exe = env::current_exe().unwrap_or_else(|_| PathBuf::from(SETUP_EXE_NAME));
+    let command = parse_args_for_exe(&current_exe, env::args().skip(1))?;
     match command {
         SetupCommand::Install { target_dir, quiet } => install(target_dir, quiet),
         SetupCommand::Uninstall {
@@ -113,8 +115,8 @@ fn run() -> Result<()> {
     }
 }
 
-fn parse_args(args: impl IntoIterator<Item = String>) -> Result<SetupCommand> {
-    let mut mode = "install";
+fn parse_args_for_exe(exe: &Path, args: impl IntoIterator<Item = String>) -> Result<SetupCommand> {
+    let mut mode = default_mode_for_exe(exe);
     let mut target_dir = None;
     let mut cleanup_dir = None;
     let mut quiet = false;
@@ -163,7 +165,20 @@ fn expect_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<S
 }
 
 fn usage() -> &'static str {
-    "usage:\n  ClearLineSetup.exe [--install] [--target <dir>] [--quiet]\n  ClearLineSetup.exe --uninstall [--target <dir>] [--quiet] [--remove-vb-cable|--keep-vb-cable]"
+    "usage:\n  ClearLineSetup.exe [--install] [--target <dir>] [--quiet]\n  ClearLineSetup.exe --uninstall [--target <dir>] [--quiet] [--remove-vb-cable|--keep-vb-cable]\n  ClearLineUninstall.exe\n\n双击 ClearLineSetup.exe 会显示安装界面并选择安装路径。"
+}
+
+fn default_mode_for_exe(exe: &Path) -> &'static str {
+    exe.file_stem()
+        .and_then(|name| name.to_str())
+        .map(|name| name.to_ascii_lowercase().contains("uninstall"))
+        .unwrap_or(false)
+        .then_some("uninstall")
+        .unwrap_or("install")
+}
+
+fn needs_interactive_install_dir(target_dir: Option<&Path>, quiet: bool) -> bool {
+    !quiet && target_dir.is_none()
 }
 
 #[cfg(not(windows))]
@@ -187,9 +202,13 @@ fn cleanup_install_dir(_target_dir: PathBuf, _quiet: bool) -> Result<()> {
 
 #[cfg(windows)]
 fn install(target_dir: Option<PathBuf>, quiet: bool) -> Result<()> {
-    ensure_elevated(&["--install"], target_dir.as_deref(), quiet)?;
+    let target_dir = resolve_install_target_dir(target_dir, quiet)?;
+    let Some(target_dir) = target_dir else {
+        return Ok(());
+    };
+    ensure_elevated(&["--install"], Some(target_dir.as_path()), quiet)?;
     let mut log = SetupLog::create()?;
-    let result = install_with_log(target_dir, quiet, &mut log);
+    let result = install_with_log(Some(target_dir), quiet, &mut log);
     if let Err(error) = result {
         log.line(format!("ERROR: {error:#}"));
         return Err(anyhow!("{error:#}\n日志文件: {}", log.path().display()));
@@ -239,6 +258,14 @@ fn install_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupLog
         );
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn resolve_install_target_dir(target_dir: Option<PathBuf>, quiet: bool) -> Result<Option<PathBuf>> {
+    if needs_interactive_install_dir(target_dir.as_deref(), quiet) {
+        return select_install_dir_interactively(&default_install_dir());
+    }
+    Ok(Some(target_dir.unwrap_or_else(default_install_dir)))
 }
 
 #[cfg(windows)]
@@ -384,7 +411,9 @@ fn join_payload_path(root: &Path, relative_path: &str) -> Result<PathBuf> {
 fn copy_self_for_uninstall(target_dir: &Path) -> Result<()> {
     let setup_dir = target_dir.join("installer");
     fs::create_dir_all(&setup_dir)?;
-    fs::copy(env::current_exe()?, setup_dir.join(SETUP_EXE_NAME))?;
+    let current_exe = env::current_exe()?;
+    fs::copy(&current_exe, setup_dir.join(SETUP_EXE_NAME))?;
+    fs::copy(current_exe, setup_dir.join(UNINSTALL_EXE_NAME))?;
     Ok(())
 }
 
@@ -655,9 +684,7 @@ fn run_helper_logged(target_dir: &Path, args: &[&str], log: &mut SetupLog) -> Re
 
 #[cfg(windows)]
 fn write_uninstall_registry(target_dir: &Path, log: &mut SetupLog) -> Result<()> {
-    let uninstall_exe = target_dir.join("installer").join(SETUP_EXE_NAME);
-    let uninstall_string = format!("\"{}\" --uninstall", uninstall_exe.display());
-    let quiet_uninstall_string = format!("\"{}\" --uninstall --quiet", uninstall_exe.display());
+    let (uninstall_string, quiet_uninstall_string) = uninstall_registry_strings(target_dir);
     let estimated_size_kb = (payload::PAYLOAD_TOTAL_BYTES / 1024).max(1).to_string();
 
     reg_add("DisplayName", "REG_SZ", APP_NAME, log)?;
@@ -686,6 +713,14 @@ fn write_uninstall_registry(target_dir: &Path, log: &mut SetupLog) -> Result<()>
     reg_add("NoModify", "REG_DWORD", "1", log)?;
     reg_add("NoRepair", "REG_DWORD", "1", log)?;
     Ok(())
+}
+
+fn uninstall_registry_strings(target_dir: &Path) -> (String, String) {
+    let uninstall_exe = target_dir.join("installer").join(UNINSTALL_EXE_NAME);
+    (
+        format!("\"{}\"", uninstall_exe.display()),
+        format!("\"{}\" --quiet", uninstall_exe.display()),
+    )
 }
 
 #[cfg(windows)]
@@ -723,16 +758,28 @@ fn create_start_menu_entries(target_dir: &Path) -> Result<()> {
             .join("ClearLine");
     fs::create_dir_all(&start_menu_dir)?;
     let app = target_dir.join("ClearLine.exe");
-    let icon = app.display();
+    create_url_shortcut(&start_menu_dir.join("ClearLine.url"), &app, &app)?;
+    let uninstaller = target_dir.join("installer").join(UNINSTALL_EXE_NAME);
+    create_url_shortcut(
+        &start_menu_dir.join("卸载 ClearLine.url"),
+        &uninstaller,
+        &uninstaller,
+    )?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn create_url_shortcut(shortcut: &Path, target: &Path, icon: &Path) -> Result<()> {
     let url = format!(
         "[InternetShortcut]\r\nURL=file:///{}\r\nIconFile={}\r\nIconIndex=0\r\n",
-        app.display()
+        target
+            .display()
             .to_string()
             .replace('\\', "/")
             .replace(' ', "%20"),
-        icon
+        icon.display()
     );
-    fs::write(start_menu_dir.join("ClearLine.url"), url)?;
+    fs::write(shortcut, url)?;
     Ok(())
 }
 
@@ -908,6 +955,85 @@ fn run_checked(program: &str, args: &[&str], log: &mut SetupLog) -> Result<()> {
 }
 
 #[cfg(windows)]
+fn select_install_dir_interactively(default_dir: &Path) -> Result<Option<PathBuf>> {
+    let message = format!(
+        "选择安装路径\n\n默认安装路径：{}\n\n选择“是”：使用默认路径安装。\n选择“否”：选择其他安装路径。\n选择“取消”：退出安装。",
+        default_dir.display()
+    );
+    match show_yes_no_cancel("ClearLine 安装器", &message) {
+        Some(true) => Ok(Some(default_dir.to_path_buf())),
+        Some(false) => browse_install_dir(default_dir),
+        None => Ok(None),
+    }
+}
+
+#[cfg(windows)]
+fn browse_install_dir(default_dir: &Path) -> Result<Option<PathBuf>> {
+    use windows_sys::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SHBrowseForFolderW, SHGetPathFromIDListW, BIF_EDITBOX, BIF_NEWDIALOGSTYLE,
+        BIF_RETURNONLYFSDIRS, BROWSEINFOW,
+    };
+
+    let hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+    let should_uninitialize = hr == S_OK || hr == S_FALSE;
+    if hr != S_OK && hr != S_FALSE && hr != RPC_E_CHANGED_MODE {
+        bail!("CoInitializeEx failed: 0x{:08x}", hr as u32);
+    }
+
+    let title = to_wide(&format!(
+        "选择安装路径。默认路径：{}",
+        default_dir.display()
+    ));
+    let mut display_name = [0u16; 260];
+    let browse_info = BROWSEINFOW {
+        hwndOwner: std::ptr::null_mut(),
+        pidlRoot: std::ptr::null_mut(),
+        pszDisplayName: display_name.as_mut_ptr(),
+        lpszTitle: title.as_ptr(),
+        ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_EDITBOX,
+        lpfn: None,
+        lParam: 0,
+        iImage: 0,
+    };
+
+    let selected = unsafe { SHBrowseForFolderW(&browse_info) };
+    if selected.is_null() {
+        if should_uninitialize {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+        return Ok(None);
+    }
+
+    let mut path = [0u16; 260];
+    let got_path = unsafe { SHGetPathFromIDListW(selected, path.as_mut_ptr()) != 0 };
+    unsafe {
+        CoTaskMemFree(selected.cast());
+        if should_uninitialize {
+            CoUninitialize();
+        }
+    }
+    if !got_path {
+        bail!("SHGetPathFromIDListW failed while selecting install directory");
+    }
+    Ok(Some(PathBuf::from(wide_buffer_to_string(&path))))
+}
+
+#[cfg(windows)]
+fn wide_buffer_to_string(buffer: &[u16]) -> String {
+    let len = buffer
+        .iter()
+        .position(|value| *value == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..len])
+}
+
+#[cfg(windows)]
 fn default_install_dir() -> PathBuf {
     PathBuf::from(env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into()))
         .join("ClearLine")
@@ -1075,7 +1201,10 @@ mod tests {
     use super::*;
 
     fn parse(values: &[&str]) -> Result<SetupCommand> {
-        parse_args(values.iter().map(|value| value.to_string()))
+        parse_args_for_exe(
+            Path::new(SETUP_EXE_NAME),
+            values.iter().map(|value| value.to_string()),
+        )
     }
 
     #[test]
@@ -1086,6 +1215,51 @@ mod tests {
                 target_dir: None,
                 quiet: false
             }
+        );
+    }
+
+    #[test]
+    fn uninstall_exe_defaults_to_uninstall_without_command_line() {
+        assert_eq!(
+            parse_args_for_exe(
+                Path::new(r"C:\Program Files\ClearLine\installer\ClearLineUninstall.exe"),
+                std::iter::empty::<String>()
+            )
+            .unwrap(),
+            SetupCommand::Uninstall {
+                target_dir: None,
+                quiet: false,
+                remove_vb_cable: None
+            }
+        );
+    }
+
+    #[test]
+    fn interactive_install_prompts_for_target_before_elevation() {
+        assert!(needs_interactive_install_dir(None, false));
+        assert!(!needs_interactive_install_dir(None, true));
+        assert!(!needs_interactive_install_dir(
+            Some(Path::new(r"C:\Program Files\ClearLine")),
+            false
+        ));
+    }
+
+    #[test]
+    fn usage_mentions_gui_uninstaller() {
+        assert!(usage().contains("ClearLineUninstall.exe"));
+        assert!(usage().contains("选择安装路径"));
+    }
+
+    #[test]
+    fn uninstall_registry_points_to_gui_uninstaller() {
+        let (uninstall, quiet_uninstall) =
+            uninstall_registry_strings(Path::new(r"C:\Program Files\ClearLine"));
+
+        assert!(uninstall.contains("ClearLineUninstall.exe"));
+        assert!(!uninstall.contains("--uninstall"));
+        assert_eq!(
+            quiet_uninstall,
+            r#""C:\Program Files\ClearLine/installer/ClearLineUninstall.exe" --quiet"#
         );
     }
 
