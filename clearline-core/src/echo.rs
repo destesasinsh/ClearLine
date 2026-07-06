@@ -414,6 +414,17 @@ impl EchoReductionMetrics {
     pub fn echo_power_reduction_db(&self) -> f32 {
         self.echo_power_reduction_db
     }
+
+    pub fn passes_reduction_thresholds(
+        &self,
+        max_output_to_input_correlation_ratio: f32,
+        min_power_reduction_db: f32,
+    ) -> bool {
+        let max_output_correlation =
+            self.input_echo_correlation * max_output_to_input_correlation_ratio;
+        self.output_echo_correlation < max_output_correlation
+            && self.echo_power_reduction_db >= min_power_reduction_db
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -621,6 +632,29 @@ mod tests {
         assert!(metrics.input_echo_correlation() > 0.99);
         assert!(metrics.output_echo_correlation() > 0.99);
         assert!(metrics.echo_power_reduction_db() > 11.0);
+    }
+
+    #[test]
+    fn echo_metrics_apply_reduction_thresholds() {
+        let passing = EchoReductionMetrics {
+            input_echo_correlation: 0.80,
+            output_echo_correlation: 0.40,
+            echo_power_reduction_db: 4.0,
+        };
+        let weak_correlation = EchoReductionMetrics {
+            input_echo_correlation: 0.80,
+            output_echo_correlation: 0.72,
+            echo_power_reduction_db: 4.0,
+        };
+        let weak_power = EchoReductionMetrics {
+            input_echo_correlation: 0.80,
+            output_echo_correlation: 0.40,
+            echo_power_reduction_db: 0.5,
+        };
+
+        assert!(passing.passes_reduction_thresholds(0.75, 1.5));
+        assert!(!weak_correlation.passes_reduction_thresholds(0.75, 1.5));
+        assert!(!weak_power.passes_reduction_thresholds(0.75, 1.5));
     }
 
     #[test]

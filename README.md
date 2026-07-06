@@ -70,11 +70,12 @@ AEC 接入先使用 Microsoft AEC-Challenge 官方 synthetic 音频做离线分�
 
 ```bash
 python3 scripts/download-aec-fixtures.py --fileid 0 --fileid 1 --fileid 10
+cargo run -p clearline-core --features aec --example analyze_synthetic_aec
 cargo run -p clearline-core --features aec --example analyze_aec_challenge_fixture -- 0 1 10
 cargo test -p clearline-core --features aec --test aec_challenge_fixture -- --ignored --nocapture
 ```
 
-当前验收阈值：AEC 输出相对 nearend target 的残差至少改善 1 dB，且输出与 farend 的相关性低于输入。通过该离线验证后，再进入 ClearLine 实时管线集成。
+当前验收阈值：内置 synthetic analyzer 要输出 `PASS`；官方 AEC-Challenge fixture 中，AEC 输出相对 nearend target 的残差至少改善 1 dB，且输出与 farend 的相关性低于输入。通过这些离线验证后，再进入 ClearLine 实时管线集成。
 
 ### AEC 回音消除实时探针
 
