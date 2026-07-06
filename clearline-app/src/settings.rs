@@ -10,6 +10,7 @@ pub const STRENGTH_GENTLE: &str = "gentle";
 pub const STRENGTH_BALANCED: &str = "balanced";
 pub const STRENGTH_STRONG: &str = "strong";
 pub const OUTPUT_TARGET_VIRTUAL_MIC: &str = "clearline_virtual_microphone";
+#[cfg(test)]
 pub const OUTPUT_TARGET_AUDIO_DEVICE: &str = "audio_device";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,32 +70,11 @@ fn default_output_target() -> String {
     OUTPUT_TARGET_VIRTUAL_MIC.to_owned()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutputTargetSetting {
-    ClearLineVirtualMicrophone,
-    AudioDevice,
-}
-
 pub fn suppressor_mode_to_setting(mode: clearline_core::SuppressorMode) -> &'static str {
     match mode {
         clearline_core::SuppressorMode::Bypass => MODE_LOW_LATENCY,
         clearline_core::SuppressorMode::LowLatency => MODE_LOW_LATENCY,
         clearline_core::SuppressorMode::HighQuality => MODE_HIGH_QUALITY,
-    }
-}
-
-pub fn output_target_to_setting(target: clearline_core::AudioOutputTarget) -> &'static str {
-    match target {
-        clearline_core::AudioOutputTarget::ClearLineVirtualMicrophone => OUTPUT_TARGET_VIRTUAL_MIC,
-        clearline_core::AudioOutputTarget::AudioDevice(_) => OUTPUT_TARGET_AUDIO_DEVICE,
-    }
-}
-
-pub fn output_target_from_setting(value: &str) -> OutputTargetSetting {
-    match value {
-        OUTPUT_TARGET_AUDIO_DEVICE => OutputTargetSetting::AudioDevice,
-        OUTPUT_TARGET_VIRTUAL_MIC => OutputTargetSetting::ClearLineVirtualMicrophone,
-        _ => OutputTargetSetting::ClearLineVirtualMicrophone,
     }
 }
 
@@ -273,24 +253,6 @@ mod tests {
         assert_eq!(
             suppression_strength_from_setting("unknown"),
             clearline_core::SuppressionStrength::Balanced
-        );
-        assert_eq!(
-            output_target_to_setting(clearline_core::AudioOutputTarget::ClearLineVirtualMicrophone),
-            OUTPUT_TARGET_VIRTUAL_MIC
-        );
-        assert_eq!(
-            output_target_to_setting(clearline_core::AudioOutputTarget::AudioDevice(
-                clearline_core::DeviceId::new("out-1")
-            )),
-            OUTPUT_TARGET_AUDIO_DEVICE
-        );
-        assert_eq!(
-            output_target_from_setting(OUTPUT_TARGET_AUDIO_DEVICE),
-            OutputTargetSetting::AudioDevice
-        );
-        assert_eq!(
-            output_target_from_setting("unknown"),
-            OutputTargetSetting::ClearLineVirtualMicrophone
         );
     }
 
