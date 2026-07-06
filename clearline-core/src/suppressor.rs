@@ -2057,10 +2057,9 @@ mod tests {
         let input = vec![0.01; info.frame_size_samples()];
         let mut output = vec![0.0; info.frame_size_samples()];
         suppressor.process(&input, &mut output).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        let diagnostics = wait_for_deepfilternet_inference(&suppressor);
         suppressor.process(&input, &mut output).unwrap();
 
-        let diagnostics = suppressor.runtime_info().worker_diagnostics().unwrap();
         assert!(output.iter().all(|sample| sample.is_finite()));
         assert_eq!(output.len(), input.len());
         assert!(diagnostics.last_inference_time_ms().is_some());
@@ -2234,5 +2233,26 @@ mod tests {
                 .as_nanos()
         ));
         path
+    }
+
+    #[cfg(feature = "deepfilternet")]
+    fn wait_for_deepfilternet_inference(
+        suppressor: &HighQualitySuppressor,
+    ) -> SuppressorWorkerDiagnostics {
+        let timeout = std::time::Duration::from_secs(5);
+        let poll_interval = std::time::Duration::from_millis(10);
+        let started = std::time::Instant::now();
+
+        loop {
+            let diagnostics = suppressor.runtime_info().worker_diagnostics().unwrap();
+            if diagnostics.last_inference_time_ms().is_some() {
+                return diagnostics;
+            }
+            if started.elapsed() >= timeout {
+                panic!("timed out waiting for DeepFilterNet inference: {diagnostics:?}");
+            }
+
+            std::thread::sleep(poll_interval);
+        }
     }
 }

@@ -26,6 +26,7 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 - 顶部常驻开启/关闭开关，主界面只保留“设备 / 状态”两个 tab；默认进入设备页。
 - 用户可选降噪模式只保留“低延迟降噪 / 高质量降噪”，默认使用低延迟降噪；无降噪直通仅作为内部测试和格式不兼容时的安全回退，不再作为 UI 模式入口。
 - UI 会显示版本号、debug/release 构建类型和 Git commit，方便区分测试 exe。
+- 本地设置会保存到 `%APPDATA%\ClearLine\settings.json`：输入/输出设备、降噪模式、强度、抗风噪开关和 DeepFilterNet 模型目录会在下次启动时恢复。
 - 非 Windows 主机只保证开发期可编译；设备枚举返回空列表。
 
 当前不实现：
@@ -52,7 +53,9 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 │       └── suppressor.rs
 ├── clearline-app/
 │   ├── Cargo.toml
-│   └── src/main.rs
+│   └── src/
+│       ├── main.rs
+│       └── settings.rs
 └── docs/
     ├── mvp.md
     └── superpowers/
@@ -107,6 +110,14 @@ cargo build -p clearline-app --release
 ```text
 target/release/clearline-app.exe
 ```
+
+设置文件：
+
+```text
+%APPDATA%\ClearLine\settings.json
+```
+
+删除该文件可恢复默认选择。
 
 当前也可以复制为更面向用户的文件名：
 
