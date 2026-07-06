@@ -26,6 +26,7 @@ $required = @(
     "clearline-driver\scripts\check-device.ps1",
     "clearline-driver\scripts\allow-appcontrol-driver-policy.ps1",
     "clearline-core\examples\list_devices.rs",
+    "clearline-core\examples\diagnose_virtual_mic_loopback.rs",
     "docs\driver.md"
 )
 
