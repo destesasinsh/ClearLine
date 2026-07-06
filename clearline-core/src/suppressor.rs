@@ -731,6 +731,26 @@ impl HighQualitySuppressor {
         }
     }
 
+    #[cfg(feature = "deepfilternet")]
+    fn try_new_with_deepfilternet_bundle(
+        format: AudioFrameFormat,
+        strength: SuppressionStrength,
+        model_bundle: DeepFilterNetModelBundle,
+    ) -> ClearLineResult<Self> {
+        let backend = DeepFilterNetExperimentalBackend::new(format, strength, model_bundle)
+            .map(HighQualityBackend::DeepFilterNet)?;
+        let frame_size_samples = backend.frame_size_samples(format);
+        Ok(Self {
+            format,
+            strength,
+            chunker: FrameChunker::new(frame_size_samples),
+            backend,
+            frame_input: vec![0.0; frame_size_samples],
+            frame_output: vec![0.0; frame_size_samples],
+            pending_output: VecDeque::with_capacity(frame_size_samples * 2),
+        })
+    }
+
     pub fn backend_name(&self) -> &'static str {
         self.backend.name()
     }
@@ -1582,17 +1602,22 @@ pub fn create_suppressor_with_deepfilternet_bundle(
             #[cfg(feature = "deepfilternet")]
             {
                 if let Some(model_bundle) = deepfilternet_model_bundle {
-                    return Box::new(HighQualitySuppressor::new_with_deepfilternet_bundle(
+                    match HighQualitySuppressor::try_new_with_deepfilternet_bundle(
                         format,
                         strength,
                         model_bundle,
-                    ));
+                    ) {
+                        Ok(suppressor) => return Box::new(suppressor),
+                        Err(error) => eprintln!(
+                            "ClearLine DeepFilterNet load failed, falling back to RNNoise: {error}"
+                        ),
+                    }
                 }
             }
             #[cfg(not(feature = "deepfilternet"))]
             let _ = deepfilternet_model_bundle;
 
-            Box::new(HighQualitySuppressor::new_with_strength(format, strength))
+            Box::new(LowLatencySuppressor::new_with_strength(format, strength))
         }
     }
 }
@@ -1858,7 +1883,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "deepfilternet")]
+    #[cfg(all(feature = "rnnoise", feature = "deepfilternet"))]
     #[test]
     fn create_suppressor_falls_back_when_deepfilternet_model_cannot_load() {
         let model_dir = unique_temp_model_dir("create-deepfilternet-backend");
@@ -1884,15 +1909,32 @@ mod tests {
             Some(bundle),
         );
 
+        assert_eq!(suppressor.runtime_info().mode(), SuppressorMode::LowLatency);
         assert_eq!(
             suppressor.runtime_info().backend_name(),
-            "adaptive-quality-v1"
+            "nnnoiseless-rnnoise"
         );
+        assert_eq!(suppressor.runtime_info().frame_size_samples(), 480);
+        assert!(suppressor.runtime_info().is_real_noise_suppression());
         assert_eq!(
             suppressor.runtime_info().strength(),
             Some(SuppressionStrength::Gentle)
         );
         let _ = fs::remove_dir_all(&model_dir);
+    }
+
+    #[test]
+    fn high_quality_create_suppressor_without_model_uses_low_latency_fallback() {
+        let suppressor = create_suppressor(
+            SuppressorMode::HighQuality,
+            AudioFrameFormat::new(48_000, 1),
+            SuppressionStrength::Balanced,
+        );
+        let info = suppressor.runtime_info();
+
+        assert_eq!(info.mode(), SuppressorMode::LowLatency);
+        assert_eq!(info.backend_name(), expected_low_latency_backend_name());
+        assert_eq!(info.strength(), Some(SuppressionStrength::Balanced));
     }
 
     #[test]
@@ -2233,6 +2275,17 @@ mod tests {
                 .as_nanos()
         ));
         path
+    }
+
+    fn expected_low_latency_backend_name() -> &'static str {
+        #[cfg(feature = "rnnoise")]
+        {
+            "nnnoiseless-rnnoise"
+        }
+        #[cfg(not(feature = "rnnoise"))]
+        {
+            "bypass-placeholder"
+        }
     }
 
     #[cfg(feature = "deepfilternet")]
