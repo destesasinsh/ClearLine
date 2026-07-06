@@ -68,6 +68,16 @@ $devcon = Find-FirstExistingPath @(
 )
 
 $wdkProps = @()
+$kernelToolsets = @()
+$appDriverToolsets = @()
+if ($vsInstall) {
+    $toolsetRoot = Join-Path $vsInstall "MSBuild\Microsoft\VC\v170\Platforms"
+    if (Test-Path -LiteralPath $toolsetRoot) {
+        $kernelToolsets += Get-ChildItem -LiteralPath $toolsetRoot -Recurse -Directory -Filter "WindowsKernelModeDriver10.0" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+        $appDriverToolsets += Get-ChildItem -LiteralPath $toolsetRoot -Recurse -Directory -Filter "WindowsApplicationForDrivers10.0" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+        $wdkProps += Get-ChildItem -LiteralPath $toolsetRoot -Recurse -Filter "Microsoft.DriverKit*.props" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+    }
+}
 foreach ($root in @(
     "C:\Program Files\Microsoft Visual Studio\2022",
     "C:\Program Files (x86)\Windows Kits\10"
@@ -76,6 +86,7 @@ foreach ($root in @(
         $wdkProps += Get-ChildItem -LiteralPath $root -Recurse -Filter "Microsoft.DriverKit*.props" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
     }
 }
+$wdkProps = $wdkProps | Sort-Object -Unique
 
 $testSigning = "Unknown"
 try {
@@ -111,6 +122,8 @@ $items = [ordered]@{
     DevCon = $devcon
     WdkMsBuildPropsFound = ($wdkProps.Count -gt 0)
     WdkMsBuildProps = $wdkProps
+    WindowsKernelModeDriverToolsets = $kernelToolsets
+    WindowsApplicationForDriversToolsets = $appDriverToolsets
     TestSigning = $testSigning
     IsAdministrator = $isAdmin
 }
@@ -121,7 +134,8 @@ if (-not $msbuild) { $missing += "MSBuild.exe" }
 if (-not $signtool) { $missing += "Windows SDK signtool.exe" }
 if (-not $inf2cat) { $missing += "WDK inf2cat.exe" }
 if (-not $stampinf) { $missing += "WDK stampinf.exe" }
-if ($wdkProps.Count -eq 0) { $missing += "WDK Visual Studio DriverKit MSBuild integration" }
+if ($kernelToolsets.Count -eq 0) { $missing += "VS toolset WindowsKernelModeDriver10.0" }
+if ($appDriverToolsets.Count -eq 0) { $missing += "VS toolset WindowsApplicationForDrivers10.0" }
 
 if ($Json) {
     [pscustomobject]@{

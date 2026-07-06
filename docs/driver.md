@@ -135,6 +135,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\c
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\uninstall-driver.ps1
 ```
 
+
+## 当前常见构建错误
+
+如果 `build-driver.ps1 -SkipEnvironmentCheck` 出现：
+
+```text
+error MSB8020: The build tools for WindowsKernelModeDriver10.0 cannot be found
+error MSB8020: The build tools for WindowsApplicationForDrivers10.0 cannot be found
+```
+
+说明 WDK 主体可能已经安装，但 Visual Studio 还缺 DriverKit 平台工具集。运行 `install-wdk-components.ps1`，在 UAC 中确认管理员权限，然后重新打开终端再执行 `check-driver-env.ps1`。
+
 ## 后续任务
 
 1. 把 SYSVAD 源码从 third_party 复制到 ClearLine-owned driver 目录，正式重命名 driver service、binary、INF、resource 和 endpoint 字符串。
