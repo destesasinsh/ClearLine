@@ -24,7 +24,7 @@ pub use pipeline::{
 };
 pub use preprocess::{WindNoiseConfig, WindNoiseReducer};
 #[cfg(windows)]
-pub use reference::LoopbackReferenceCapture;
+pub use reference::{LoopbackReferenceCapture, SharedReferenceFrameBuffer};
 pub use reference::{ReferenceCaptureStats, ReferenceFrameBuffer};
 pub use suppressor::{
     create_suppressor, create_suppressor_with_deepfilternet_bundle, AudioFrameFormat,

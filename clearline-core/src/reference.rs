@@ -119,9 +119,62 @@ use cpal::{
 };
 
 #[cfg(windows)]
+#[derive(Clone)]
+pub struct SharedReferenceFrameBuffer {
+    inner: Arc<Mutex<ReferenceFrameBuffer>>,
+}
+
+#[cfg(windows)]
+impl SharedReferenceFrameBuffer {
+    fn new(buffer: ReferenceFrameBuffer) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(buffer)),
+        }
+    }
+
+    pub fn format(&self) -> AudioFrameFormat {
+        self.inner
+            .lock()
+            .expect("loopback reference buffer mutex poisoned")
+            .format()
+    }
+
+    pub fn stats(&self) -> ReferenceCaptureStats {
+        self.inner
+            .lock()
+            .expect("loopback reference buffer mutex poisoned")
+            .stats()
+    }
+
+    pub fn pop_mono_frame(&mut self, output: &mut [f32]) -> bool {
+        self.inner
+            .lock()
+            .expect("loopback reference buffer mutex poisoned")
+            .pop_mono_frame(output)
+    }
+
+    fn push_interleaved(&self, samples: &[f32]) {
+        if let Ok(mut buffer) = self.inner.lock() {
+            buffer.push_interleaved(samples);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl std::fmt::Debug for SharedReferenceFrameBuffer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SharedReferenceFrameBuffer")
+            .field("format", &self.format())
+            .field("stats", &self.stats())
+            .finish()
+    }
+}
+
+#[cfg(windows)]
 pub struct LoopbackReferenceCapture {
-    stream: cpal::Stream,
-    buffer: Arc<Mutex<ReferenceFrameBuffer>>,
+    _stream: cpal::Stream,
+    buffer: SharedReferenceFrameBuffer,
 }
 
 #[cfg(windows)]
@@ -143,14 +196,12 @@ impl LoopbackReferenceCapture {
             .map_err(|error| crate::ClearLineError::StreamBuild(error.to_string()))?;
         let sample_format = supported_config.sample_format();
         let stream_config = supported_config.config();
-        let format = AudioFrameFormat::new(stream_config.sample_rate.0, stream_config.channels);
+        let format = AudioFrameFormat::new(stream_config.sample_rate, stream_config.channels);
         let capacity_samples =
             ((u64::from(format.sample_rate_hz()) * u64::from(capacity_ms.max(10))) / 1_000).max(1)
                 as usize;
-        let buffer = Arc::new(Mutex::new(ReferenceFrameBuffer::new(
-            format,
-            capacity_samples,
-        )));
+        let buffer =
+            SharedReferenceFrameBuffer::new(ReferenceFrameBuffer::new(format, capacity_samples));
 
         let stream = match sample_format {
             SampleFormat::I8 => {
@@ -192,28 +243,27 @@ impl LoopbackReferenceCapture {
             .play()
             .map_err(|error| crate::ClearLineError::StreamPlay(error.to_string()))?;
 
-        Ok(Self { stream, buffer })
+        Ok(Self {
+            _stream: stream,
+            buffer,
+        })
     }
 
     pub fn format(&self) -> AudioFrameFormat {
-        self.buffer
-            .lock()
-            .expect("loopback reference buffer mutex poisoned")
-            .format()
+        self.buffer.format()
     }
 
     pub fn stats(&self) -> ReferenceCaptureStats {
-        self.buffer
-            .lock()
-            .expect("loopback reference buffer mutex poisoned")
-            .stats()
+        self.buffer.stats()
     }
 
     pub fn pop_mono_frame(&self, output: &mut [f32]) -> bool {
-        self.buffer
-            .lock()
-            .expect("loopback reference buffer mutex poisoned")
-            .pop_mono_frame(output)
+        let mut buffer = self.buffer.clone();
+        buffer.pop_mono_frame(output)
+    }
+
+    pub fn shared_buffer(&self) -> SharedReferenceFrameBuffer {
+        self.buffer.clone()
     }
 
     pub fn wait_for_level(&self, timeout: Duration, threshold: f32) -> bool {
@@ -232,7 +282,7 @@ impl LoopbackReferenceCapture {
 fn build_loopback_input_stream<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
-    buffer: Arc<Mutex<ReferenceFrameBuffer>>,
+    buffer: SharedReferenceFrameBuffer,
 ) -> crate::ClearLineResult<cpal::Stream>
 where
     T: SizedSample + Sample + Send + 'static,
@@ -244,9 +294,7 @@ where
             move |data: &[T], _| {
                 let mut samples = Vec::with_capacity(data.len());
                 samples.extend(data.iter().map(|sample| sample.to_sample::<f32>()));
-                if let Ok(mut buffer) = buffer.lock() {
-                    buffer.push_interleaved(&samples);
-                }
+                buffer.push_interleaved(&samples);
             },
             move |error| {
                 eprintln!("ClearLine loopback reference stream error: {error}");

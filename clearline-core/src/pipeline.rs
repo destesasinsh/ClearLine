@@ -6,10 +6,25 @@ use std::sync::{
 use std::{collections::VecDeque, sync::Mutex};
 
 use crate::device::DeviceId;
+#[cfg(all(windows, feature = "aec"))]
+use crate::echo::Aec3EchoWorker;
+#[cfg(any(windows, test))]
+use crate::echo::EchoCanceller;
 #[cfg(windows)]
-use crate::preprocess::{WindNoiseConfig, WindNoiseReducer};
+use crate::echo::NoopEchoCanceller;
+use crate::echo::{EchoCancellerBackend, EchoCancellerRuntimeInfo};
+#[cfg(windows)]
+use crate::preprocess::WindNoiseConfig;
+#[cfg(any(windows, test))]
+use crate::preprocess::WindNoiseReducer;
+#[cfg(any(windows, test))]
+use crate::reference::ReferenceFrameBuffer;
+#[cfg(windows)]
+use crate::reference::{LoopbackReferenceCapture, SharedReferenceFrameBuffer};
 #[cfg(windows)]
 use crate::suppressor::create_suppressor_with_deepfilternet_bundle;
+#[cfg(any(windows, test))]
+use crate::suppressor::NoiseSuppressor;
 use crate::suppressor::{
     AudioFrameFormat, DeepFilterNetModelBundle, SuppressionStrength, SuppressorMode,
     SuppressorRuntimeInfo,
@@ -219,6 +234,7 @@ pub struct PipelineRuntimeInfo {
     input_format: AudioFrameFormat,
     output_format: AudioFrameFormat,
     suppressor: SuppressorRuntimeInfo,
+    echo_cancellation: EchoCancellerRuntimeInfo,
     wind_noise_reduction_enabled: bool,
     output_target: AudioOutputTarget,
 }
@@ -234,6 +250,10 @@ impl PipelineRuntimeInfo {
             input_format,
             output_format,
             suppressor,
+            echo_cancellation: EchoCancellerRuntimeInfo::new(
+                EchoCancellerBackend::Disabled,
+                input_format,
+            ),
             wind_noise_reduction_enabled: false,
             output_target,
         }
@@ -249,6 +269,15 @@ impl PipelineRuntimeInfo {
 
     pub fn suppressor(&self) -> SuppressorRuntimeInfo {
         self.suppressor
+    }
+
+    pub fn with_echo_cancellation(mut self, echo_cancellation: EchoCancellerRuntimeInfo) -> Self {
+        self.echo_cancellation = echo_cancellation;
+        self
+    }
+
+    pub fn echo_cancellation(&self) -> EchoCancellerRuntimeInfo {
+        self.echo_cancellation
     }
 
     pub fn with_wind_noise_reduction(mut self, enabled: bool) -> Self {
@@ -373,6 +402,9 @@ fn f32_to_i16_pcm(sample: f32) -> i16 {
 #[derive(Debug, Default)]
 struct InputCallbackScratch {
     input: Vec<f32>,
+    echo_cancelled: Vec<f32>,
+    render_reference: Vec<f32>,
+    reference_mono: Vec<f32>,
     processed: Vec<f32>,
     converted: Vec<f32>,
     #[cfg(windows)]
@@ -399,6 +431,7 @@ impl InputCallbackScratch {
     }
 
     fn prepare_processed_buffer(&mut self) {
+        self.echo_cancelled.resize(self.input.len(), 0.0);
         self.processed.resize(self.input.len(), 0.0);
     }
 
@@ -409,6 +442,106 @@ impl InputCallbackScratch {
             self.processed.capacity(),
             self.converted.capacity(),
         )
+    }
+}
+
+#[cfg(any(windows, test))]
+trait ReferenceFrameSource {
+    fn pop_mono_frame(&mut self, output: &mut [f32]) -> bool;
+}
+
+#[cfg(any(windows, test))]
+impl ReferenceFrameSource for ReferenceFrameBuffer {
+    fn pop_mono_frame(&mut self, output: &mut [f32]) -> bool {
+        ReferenceFrameBuffer::pop_mono_frame(self, output)
+    }
+}
+
+#[cfg(windows)]
+impl ReferenceFrameSource for SharedReferenceFrameBuffer {
+    fn pop_mono_frame(&mut self, output: &mut [f32]) -> bool {
+        SharedReferenceFrameBuffer::pop_mono_frame(self, output)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn process_input_callback_frame(
+    scratch: &mut InputCallbackScratch,
+    echo_canceller: &mut dyn EchoCanceller,
+    reference_buffer: Option<&mut dyn ReferenceFrameSource>,
+    wind_noise_reducer: &mut WindNoiseReducer,
+    suppressor: &mut dyn NoiseSuppressor,
+    input_channels: u16,
+) -> ClearLineResult<()> {
+    scratch.prepare_processed_buffer();
+    apply_echo_cancellation_stage(
+        echo_canceller,
+        reference_buffer,
+        input_channels,
+        &scratch.input,
+        &mut scratch.echo_cancelled,
+        &mut scratch.render_reference,
+        &mut scratch.reference_mono,
+    )?;
+    wind_noise_reducer.process_interleaved(&mut scratch.echo_cancelled);
+    suppressor.process(&scratch.echo_cancelled, &mut scratch.processed)
+}
+
+#[cfg(any(windows, test))]
+fn apply_echo_cancellation_stage(
+    echo_canceller: &mut dyn EchoCanceller,
+    reference_buffer: Option<&mut dyn ReferenceFrameSource>,
+    input_channels: u16,
+    capture: &[f32],
+    output: &mut Vec<f32>,
+    render_reference: &mut Vec<f32>,
+    reference_mono: &mut Vec<f32>,
+) -> ClearLineResult<()> {
+    output.resize(capture.len(), 0.0);
+    build_render_reference_frame(
+        reference_buffer,
+        input_channels,
+        capture.len(),
+        render_reference,
+        reference_mono,
+    );
+    echo_canceller.process(capture, render_reference, output)
+}
+
+#[cfg(any(windows, test))]
+fn build_render_reference_frame(
+    reference_buffer: Option<&mut dyn ReferenceFrameSource>,
+    input_channels: u16,
+    capture_len: usize,
+    render_reference: &mut Vec<f32>,
+    reference_mono: &mut Vec<f32>,
+) {
+    let input_channels = usize::from(input_channels.max(1));
+    render_reference.clear();
+    render_reference.resize(capture_len, 0.0);
+
+    let frame_count = capture_len / input_channels;
+    if frame_count == 0 {
+        return;
+    }
+
+    let Some(reference_buffer) = reference_buffer else {
+        return;
+    };
+
+    reference_mono.clear();
+    reference_mono.resize(frame_count, 0.0);
+    reference_buffer.pop_mono_frame(reference_mono);
+
+    if input_channels == 1 {
+        render_reference[..frame_count].copy_from_slice(reference_mono);
+        return;
+    }
+
+    for (frame_index, sample) in reference_mono.iter().copied().enumerate() {
+        let start = frame_index * input_channels;
+        let end = start + input_channels;
+        render_reference[start..end].fill(sample);
     }
 }
 
@@ -459,6 +592,7 @@ pub struct AudioPipelineConfig {
     suppressor_mode: SuppressorMode,
     suppression_strength: SuppressionStrength,
     wind_noise_reduction_enabled: bool,
+    echo_cancellation_enabled: bool,
     deepfilternet_model_bundle: Option<DeepFilterNetModelBundle>,
 }
 
@@ -474,6 +608,7 @@ impl AudioPipelineConfig {
             suppressor_mode,
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
+            echo_cancellation_enabled: false,
             deepfilternet_model_bundle: None,
         }
     }
@@ -488,6 +623,7 @@ impl AudioPipelineConfig {
             suppressor_mode,
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
+            echo_cancellation_enabled: false,
             deepfilternet_model_bundle: None,
         }
     }
@@ -524,6 +660,15 @@ impl AudioPipelineConfig {
 
     pub fn wind_noise_reduction_enabled(&self) -> bool {
         self.wind_noise_reduction_enabled
+    }
+
+    pub fn with_echo_cancellation(mut self, enabled: bool) -> Self {
+        self.echo_cancellation_enabled = enabled;
+        self
+    }
+
+    pub fn echo_cancellation_enabled(&self) -> bool {
+        self.echo_cancellation_enabled
     }
 
     pub fn with_deepfilternet_model_bundle(mut self, bundle: DeepFilterNetModelBundle) -> Self {
@@ -591,6 +736,8 @@ pub struct AudioPipeline {
     input_stream: Option<cpal::Stream>,
     #[cfg(windows)]
     output_stream: Option<cpal::Stream>,
+    #[cfg(windows)]
+    reference_capture: Option<LoopbackReferenceCapture>,
 }
 
 impl AudioPipeline {
@@ -697,20 +844,25 @@ impl AudioPipeline {
                     startup_prebuffer_samples(&output_stream_config),
                 );
                 let meter = self.level_meter.clone();
+                let input_frame_format = AudioFrameFormat::new(
+                    input_stream_format.sample_rate_hz,
+                    input_stream_format.channels,
+                );
                 let suppressor = create_suppressor_with_deepfilternet_bundle(
                     config.suppressor_mode(),
-                    AudioFrameFormat::new(
-                        input_stream_format.sample_rate_hz,
-                        input_stream_format.channels,
-                    ),
+                    input_frame_format,
                     config.suppression_strength(),
                     config.deepfilternet_model_bundle().cloned(),
                 );
+                let echo_canceller =
+                    create_echo_canceller(config.echo_cancellation_enabled(), input_frame_format)?;
+                let echo_cancellation = echo_canceller.runtime_info();
+                let reference_capture = start_reference_capture_for_echo(echo_cancellation)?;
+                let reference_buffer = reference_capture
+                    .as_ref()
+                    .map(LoopbackReferenceCapture::shared_buffer);
                 let runtime_info = PipelineRuntimeInfo::new(
-                    AudioFrameFormat::new(
-                        input_stream_format.sample_rate_hz,
-                        input_stream_format.channels,
-                    ),
+                    input_frame_format,
                     AudioFrameFormat::new(
                         output_stream_format.sample_rate_hz,
                         output_stream_format.channels,
@@ -718,12 +870,10 @@ impl AudioPipeline {
                     suppressor.runtime_info(),
                     config.output_target().clone(),
                 )
+                .with_echo_cancellation(echo_cancellation)
                 .with_wind_noise_reduction(config.wind_noise_reduction_enabled());
                 let wind_noise_reducer = WindNoiseReducer::new(
-                    AudioFrameFormat::new(
-                        input_stream_format.sample_rate_hz,
-                        input_stream_format.channels,
-                    ),
+                    input_frame_format,
                     if config.wind_noise_reduction_enabled() {
                         WindNoiseConfig::enabled()
                     } else {
@@ -738,6 +888,8 @@ impl AudioPipeline {
                         meter,
                         sample_buffer.clone(),
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                         output_stream_format.channels,
@@ -748,6 +900,8 @@ impl AudioPipeline {
                         meter,
                         sample_buffer.clone(),
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                         output_stream_format.channels,
@@ -758,6 +912,8 @@ impl AudioPipeline {
                         meter,
                         sample_buffer.clone(),
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                         output_stream_format.channels,
@@ -768,6 +924,8 @@ impl AudioPipeline {
                         meter,
                         sample_buffer.clone(),
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                         output_stream_format.channels,
@@ -778,6 +936,8 @@ impl AudioPipeline {
                         meter,
                         sample_buffer.clone(),
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                         output_stream_format.channels,
@@ -788,6 +948,8 @@ impl AudioPipeline {
                         meter,
                         sample_buffer.clone(),
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                         output_stream_format.channels,
@@ -798,6 +960,8 @@ impl AudioPipeline {
                         meter,
                         sample_buffer.clone(),
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                         output_stream_format.channels,
@@ -808,6 +972,8 @@ impl AudioPipeline {
                         meter,
                         sample_buffer.clone(),
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                         output_stream_format.channels,
@@ -818,6 +984,8 @@ impl AudioPipeline {
                         meter,
                         sample_buffer.clone(),
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                         output_stream_format.channels,
@@ -828,6 +996,8 @@ impl AudioPipeline {
                         meter,
                         sample_buffer.clone(),
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                         output_stream_format.channels,
@@ -903,6 +1073,7 @@ impl AudioPipeline {
                 self.output_stream = Some(output_stream);
                 self.input_stream = Some(input_stream);
                 self.sample_buffer = Some(sample_buffer);
+                self.reference_capture = reference_capture;
                 self.runtime_info = Some(runtime_info);
             }
             AudioOutputTarget::ClearLineVirtualMicrophone => {
@@ -920,20 +1091,25 @@ impl AudioPipeline {
                 }
 
                 let meter = self.level_meter.clone();
+                let input_frame_format = AudioFrameFormat::new(
+                    input_stream_format.sample_rate_hz,
+                    input_stream_format.channels,
+                );
                 let suppressor = create_suppressor_with_deepfilternet_bundle(
                     config.suppressor_mode(),
-                    AudioFrameFormat::new(
-                        input_stream_format.sample_rate_hz,
-                        input_stream_format.channels,
-                    ),
+                    input_frame_format,
                     config.suppression_strength(),
                     config.deepfilternet_model_bundle().cloned(),
                 );
+                let echo_canceller =
+                    create_echo_canceller(config.echo_cancellation_enabled(), input_frame_format)?;
+                let echo_cancellation = echo_canceller.runtime_info();
+                let reference_capture = start_reference_capture_for_echo(echo_cancellation)?;
+                let reference_buffer = reference_capture
+                    .as_ref()
+                    .map(LoopbackReferenceCapture::shared_buffer);
                 let runtime_info = PipelineRuntimeInfo::new(
-                    AudioFrameFormat::new(
-                        input_stream_format.sample_rate_hz,
-                        input_stream_format.channels,
-                    ),
+                    input_frame_format,
                     AudioFrameFormat::new(
                         output_stream_format.sample_rate_hz,
                         output_stream_format.channels,
@@ -941,12 +1117,10 @@ impl AudioPipeline {
                     suppressor.runtime_info(),
                     config.output_target().clone(),
                 )
+                .with_echo_cancellation(echo_cancellation)
                 .with_wind_noise_reduction(config.wind_noise_reduction_enabled());
                 let wind_noise_reducer = WindNoiseReducer::new(
-                    AudioFrameFormat::new(
-                        input_stream_format.sample_rate_hz,
-                        input_stream_format.channels,
-                    ),
+                    input_frame_format,
                     if config.wind_noise_reduction_enabled() {
                         WindNoiseConfig::enabled()
                     } else {
@@ -961,6 +1135,8 @@ impl AudioPipeline {
                         meter,
                         virtual_control,
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                     ),
@@ -970,6 +1146,8 @@ impl AudioPipeline {
                         meter,
                         virtual_control,
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                     ),
@@ -979,6 +1157,8 @@ impl AudioPipeline {
                         meter,
                         virtual_control,
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                     ),
@@ -988,6 +1168,8 @@ impl AudioPipeline {
                         meter,
                         virtual_control,
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                     ),
@@ -997,6 +1179,8 @@ impl AudioPipeline {
                         meter,
                         virtual_control,
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                     ),
@@ -1006,6 +1190,8 @@ impl AudioPipeline {
                         meter,
                         virtual_control,
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                     ),
@@ -1015,6 +1201,8 @@ impl AudioPipeline {
                         meter,
                         virtual_control,
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                     ),
@@ -1024,6 +1212,8 @@ impl AudioPipeline {
                         meter,
                         virtual_control,
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                     ),
@@ -1033,6 +1223,8 @@ impl AudioPipeline {
                         meter,
                         virtual_control,
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                     ),
@@ -1042,6 +1234,8 @@ impl AudioPipeline {
                         meter,
                         virtual_control,
                         suppressor,
+                        echo_canceller,
+                        reference_buffer,
                         wind_noise_reducer,
                         input_stream_format.channels,
                     ),
@@ -1057,6 +1251,7 @@ impl AudioPipeline {
                 self.output_stream = None;
                 self.input_stream = Some(input_stream);
                 self.sample_buffer = None;
+                self.reference_capture = reference_capture;
                 self.runtime_info = Some(runtime_info);
             }
         }
@@ -1074,6 +1269,7 @@ impl AudioPipeline {
         self.input_stream = None;
         self.output_stream = None;
         self.sample_buffer = None;
+        self.reference_capture = None;
     }
 
     #[cfg(not(windows))]
@@ -1093,6 +1289,8 @@ impl Default for AudioPipeline {
             input_stream: None,
             #[cfg(windows)]
             output_stream: None,
+            #[cfg(windows)]
+            reference_capture: None,
         }
     }
 }
@@ -1156,12 +1354,45 @@ fn startup_prebuffer_samples(output: &cpal::StreamConfig) -> usize {
 }
 
 #[cfg(windows)]
+fn create_echo_canceller(
+    enabled: bool,
+    format: AudioFrameFormat,
+) -> ClearLineResult<Box<dyn EchoCanceller + Send>> {
+    if !enabled {
+        return Ok(Box::new(NoopEchoCanceller::new(format)));
+    }
+
+    #[cfg(feature = "aec")]
+    {
+        Ok(Box::new(Aec3EchoWorker::new(format)?))
+    }
+
+    #[cfg(not(feature = "aec"))]
+    {
+        Ok(Box::new(NoopEchoCanceller::new(format)))
+    }
+}
+
+#[cfg(windows)]
+fn start_reference_capture_for_echo(
+    echo_cancellation: EchoCancellerRuntimeInfo,
+) -> ClearLineResult<Option<LoopbackReferenceCapture>> {
+    if echo_cancellation.backend() == EchoCancellerBackend::Aec3 {
+        LoopbackReferenceCapture::start_default(1_000).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
 fn build_input_passthrough_stream<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
     meter: LevelMeter,
     sample_buffer: AudioSampleBuffer,
     mut suppressor: Box<dyn crate::suppressor::NoiseSuppressor>,
+    mut echo_canceller: Box<dyn EchoCanceller + Send>,
+    mut reference_buffer: Option<SharedReferenceFrameBuffer>,
     mut wind_noise_reducer: WindNoiseReducer,
     input_channels: u16,
     output_channels: u16,
@@ -1177,12 +1408,20 @@ where
             config,
             move |data: &[T], _| {
                 scratch.copy_from_samples(data);
-                scratch.prepare_processed_buffer();
 
                 meter.update_from_f32_samples(&scratch.input);
-                wind_noise_reducer.process_interleaved(&mut scratch.input);
-                if let Err(error) = suppressor.process(&scratch.input, &mut scratch.processed) {
-                    eprintln!("ClearLine suppressor error: {error}");
+                let reference_source = reference_buffer
+                    .as_mut()
+                    .map(|buffer| buffer as &mut dyn ReferenceFrameSource);
+                if let Err(error) = process_input_callback_frame(
+                    &mut scratch,
+                    echo_canceller.as_mut(),
+                    reference_source,
+                    &mut wind_noise_reducer,
+                    suppressor.as_mut(),
+                    input_channels,
+                ) {
+                    eprintln!("ClearLine input processing error: {error}");
                     return;
                 }
 
@@ -1210,6 +1449,8 @@ fn build_input_virtual_microphone_stream<T>(
     meter: LevelMeter,
     virtual_control: crate::virtual_mic::VirtualMicControl,
     mut suppressor: Box<dyn crate::suppressor::NoiseSuppressor>,
+    mut echo_canceller: Box<dyn EchoCanceller + Send>,
+    mut reference_buffer: Option<SharedReferenceFrameBuffer>,
     mut wind_noise_reducer: WindNoiseReducer,
     input_channels: u16,
 ) -> ClearLineResult<cpal::Stream>
@@ -1224,12 +1465,20 @@ where
             config,
             move |data: &[T], _| {
                 scratch.copy_from_samples(data);
-                scratch.prepare_processed_buffer();
 
                 meter.update_from_f32_samples(&scratch.input);
-                wind_noise_reducer.process_interleaved(&mut scratch.input);
-                if let Err(error) = suppressor.process(&scratch.input, &mut scratch.processed) {
-                    eprintln!("ClearLine suppressor error: {error}");
+                let reference_source = reference_buffer
+                    .as_mut()
+                    .map(|buffer| buffer as &mut dyn ReferenceFrameSource);
+                if let Err(error) = process_input_callback_frame(
+                    &mut scratch,
+                    echo_canceller.as_mut(),
+                    reference_source,
+                    &mut wind_noise_reducer,
+                    suppressor.as_mut(),
+                    input_channels,
+                ) {
+                    eprintln!("ClearLine input processing error: {error}");
                     return;
                 }
 
@@ -1287,9 +1536,12 @@ where
 mod tests {
     use super::*;
     use crate::device::DeviceId;
+    use crate::echo::{EchoCanceller, EchoCancellerBackend, EchoCancellerRuntimeInfo};
+    use crate::preprocess::{WindNoiseConfig, WindNoiseReducer};
+    use crate::reference::ReferenceFrameBuffer;
     use crate::suppressor::{
-        AudioFrameFormat, DeepFilterNetModelBundle, SuppressionStrength, SuppressorMode,
-        SuppressorRuntimeInfo,
+        AudioFrameFormat, BypassSuppressor, DeepFilterNetModelBundle, SuppressionStrength,
+        SuppressorMode, SuppressorRuntimeInfo,
     };
     use std::fs;
 
@@ -1528,6 +1780,27 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_config_disables_echo_cancellation_by_default() {
+        let config = AudioPipelineConfig::for_virtual_microphone(
+            DeviceId::new("mic-1"),
+            SuppressorMode::LowLatency,
+        );
+
+        assert!(!config.echo_cancellation_enabled());
+    }
+
+    #[test]
+    fn pipeline_config_can_enable_echo_cancellation() {
+        let config = AudioPipelineConfig::for_virtual_microphone(
+            DeviceId::new("mic-1"),
+            SuppressorMode::LowLatency,
+        )
+        .with_echo_cancellation(true);
+
+        assert!(config.echo_cancellation_enabled());
+    }
+
+    #[test]
     fn pipeline_config_tracks_suppression_strength() {
         let config = AudioPipelineConfig::new(
             DeviceId::new("mic-1"),
@@ -1593,6 +1866,38 @@ mod tests {
             info.output_target(),
             &AudioOutputTarget::ClearLineVirtualMicrophone
         );
+    }
+
+    #[test]
+    fn runtime_info_exposes_echo_cancellation_details() {
+        let input_format = AudioFrameFormat::new(48_000, 1);
+        let info = PipelineRuntimeInfo::new(
+            input_format,
+            AudioFrameFormat::new(48_000, 1),
+            SuppressorRuntimeInfo::new(
+                SuppressorMode::LowLatency,
+                "nnnoiseless-rnnoise",
+                480,
+                true,
+            ),
+            AudioOutputTarget::ClearLineVirtualMicrophone,
+        );
+
+        assert_eq!(
+            info.echo_cancellation().backend(),
+            EchoCancellerBackend::Disabled
+        );
+
+        let info = info.with_echo_cancellation(EchoCancellerRuntimeInfo::new(
+            EchoCancellerBackend::Aec3,
+            input_format,
+        ));
+
+        assert_eq!(
+            info.echo_cancellation().backend(),
+            EchoCancellerBackend::Aec3
+        );
+        assert_eq!(info.echo_cancellation().format(), input_format);
     }
 
     #[test]
@@ -1701,6 +2006,66 @@ mod tests {
     }
 
     #[test]
+    fn echo_cancellation_stage_duplicates_mono_reference_for_stereo_capture() {
+        let mut reference = ReferenceFrameBuffer::new(AudioFrameFormat::new(48_000, 2), 8);
+        reference.push_interleaved(&[0.2, 0.6, -0.4, 0.0]);
+        let mut canceller = RecordingEchoCanceller::new(AudioFrameFormat::new(48_000, 2));
+        let mut output = Vec::new();
+        let mut render = Vec::new();
+        let mut mono = Vec::new();
+
+        apply_echo_cancellation_stage(
+            &mut canceller,
+            Some(&mut reference),
+            2,
+            &[1.0, 0.5, -1.0, -0.5],
+            &mut output,
+            &mut render,
+            &mut mono,
+        )
+        .unwrap();
+
+        assert_eq!(canceller.last_render, vec![0.4, 0.4, -0.2, -0.2]);
+        assert_slice_approx_eq(&output, &[0.6, 0.1, -0.8, -0.3]);
+    }
+
+    #[test]
+    fn input_processing_runs_echo_before_noise_suppression() {
+        let format = AudioFrameFormat::new(48_000, 2);
+        let mut reference = ReferenceFrameBuffer::new(format, 4);
+        reference.push_interleaved(&[0.5, 0.5]);
+        let mut echo = RecordingEchoCanceller::new(format);
+        let mut suppressor = BypassSuppressor::new(format);
+        let mut wind = WindNoiseReducer::new(format, WindNoiseConfig::default());
+        let mut scratch = InputCallbackScratch::default();
+
+        scratch.copy_from_f32_samples(&[1.0, 0.75]);
+        process_input_callback_frame(
+            &mut scratch,
+            &mut echo,
+            Some(&mut reference),
+            &mut wind,
+            &mut suppressor,
+            2,
+        )
+        .unwrap();
+
+        assert_slice_approx_eq(&scratch.processed, &[0.5, 0.25]);
+        assert_eq!(echo.last_capture, vec![1.0, 0.75]);
+        assert_eq!(echo.last_render, vec![0.5, 0.5]);
+    }
+
+    #[test]
+    fn input_stream_callbacks_use_shared_processing_frame_path() {
+        let source = include_str!("pipeline.rs");
+
+        assert!(
+            source.matches("process_input_callback_frame(").count() >= 4,
+            "passthrough and virtual microphone callbacks should both use the shared AEC -> wind -> suppressor frame path"
+        );
+    }
+
+    #[test]
     fn input_callback_scratch_reuses_allocations_for_same_or_smaller_buffers() {
         let mut scratch = InputCallbackScratch::default();
 
@@ -1753,5 +2118,58 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn assert_slice_approx_eq(actual: &[f32], expected: &[f32]) {
+        assert_eq!(actual.len(), expected.len());
+        for (index, (actual, expected)) in actual.iter().zip(expected.iter()).enumerate() {
+            assert!(
+                (*actual - *expected).abs() < 1.0e-6,
+                "sample {index}: expected {expected}, got {actual}"
+            );
+        }
+    }
+
+    #[derive(Debug)]
+    struct RecordingEchoCanceller {
+        format: AudioFrameFormat,
+        last_capture: Vec<f32>,
+        last_render: Vec<f32>,
+    }
+
+    impl RecordingEchoCanceller {
+        fn new(format: AudioFrameFormat) -> Self {
+            Self {
+                format,
+                last_capture: Vec::new(),
+                last_render: Vec::new(),
+            }
+        }
+    }
+
+    impl EchoCanceller for RecordingEchoCanceller {
+        fn process(
+            &mut self,
+            capture: &[f32],
+            render: &[f32],
+            output: &mut [f32],
+        ) -> ClearLineResult<()> {
+            self.last_capture.clear();
+            self.last_capture.extend_from_slice(capture);
+            self.last_render.clear();
+            self.last_render.extend_from_slice(render);
+            for ((output, capture), render) in output
+                .iter_mut()
+                .zip(capture.iter().copied())
+                .zip(render.iter().copied())
+            {
+                *output = capture - render;
+            }
+            Ok(())
+        }
+
+        fn runtime_info(&self) -> EchoCancellerRuntimeInfo {
+            EchoCancellerRuntimeInfo::new(EchoCancellerBackend::Aec3, self.format)
+        }
     }
 }

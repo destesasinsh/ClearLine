@@ -6,7 +6,7 @@ pub enum EchoCancellerBackend {
     Aec3,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EchoCancellerRuntimeInfo {
     backend: EchoCancellerBackend,
     format: AudioFrameFormat,
