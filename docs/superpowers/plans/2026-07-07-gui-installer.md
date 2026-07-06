@@ -120,3 +120,17 @@
 - [x] Capture and log native helper stdout/stderr.
 - [x] Capture and log registry command stdout/stderr.
 - [x] Include log path in success/error message boxes.
+
+### Task 10: Wait for elevated setup process
+
+**Files:**
+- Modify: `clearline-setup/Cargo.toml`
+- Modify: `clearline-setup/src/main.rs`
+- Modify: `tests/test-installer-layout.ps1`
+
+- [x] Keep UAC self-elevation, but use `ShellExecuteExW` instead of fire-and-forget `ShellExecuteW`.
+- [x] Use `SEE_MASK_NOCLOSEPROCESS` to receive the elevated setup process handle.
+- [x] Wait for the elevated install/uninstall process with `WaitForSingleObject`.
+- [x] Read and propagate the elevated process exit code with `GetExitCodeProcess`.
+- [x] Close the process handle with `CloseHandle`.
+- [x] Add a regression test for elevation argument construction.

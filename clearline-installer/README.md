@@ -31,6 +31,12 @@ Output:
 artifacts\installer\ClearLineSetup.exe
 ```
 
+When launched from a non-administrator command prompt, the setup exe triggers UAC and waits for the elevated install/uninstall process before returning its exit code. This keeps quiet-mode developer verification scripts tied to the real elevated result:
+
+```powershell
+.\artifacts\installer\ClearLineSetup.exe --quiet
+```
+
 The build script automatically verifies the generated artifact. You can also run artifact verification manually:
 
 ```powershell

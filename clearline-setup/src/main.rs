@@ -235,6 +235,13 @@ fn ensure_elevated(base_args: &[&str], target_dir: Option<&Path>, quiet: bool) -
     }
 
     let current_exe = env::current_exe()?;
+    let args = elevation_args(base_args, target_dir, quiet);
+    let exit_code = elevate_with_runas(&current_exe, &args)?;
+    std::process::exit(exit_code as i32);
+}
+
+#[cfg(windows)]
+fn elevation_args(base_args: &[&str], target_dir: Option<&Path>, quiet: bool) -> Vec<String> {
     let mut args = base_args
         .iter()
         .map(|arg| (*arg).to_string())
@@ -246,8 +253,7 @@ fn ensure_elevated(base_args: &[&str], target_dir: Option<&Path>, quiet: bool) -
     if quiet {
         args.push("--quiet".to_string());
     }
-    elevate_with_runas(&current_exe, &args)?;
-    std::process::exit(0);
+    args
 }
 
 #[cfg(windows)]
@@ -515,27 +521,68 @@ fn is_user_admin() -> bool {
 }
 
 #[cfg(windows)]
-fn elevate_with_runas(exe: &Path, args: &[String]) -> Result<()> {
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+fn elevate_with_runas(exe: &Path, args: &[String]) -> Result<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, WAIT_FAILED, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, WaitForSingleObject, INFINITE,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
     let operation = to_wide("runas");
     let file = to_wide_path(exe);
     let params = to_wide(&join_command_line(args));
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            operation.as_ptr(),
-            file.as_ptr(),
-            params.as_ptr(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        hwnd: std::ptr::null_mut(),
+        lpVerb: operation.as_ptr(),
+        lpFile: file.as_ptr(),
+        lpParameters: params.as_ptr(),
+        lpDirectory: std::ptr::null(),
+        nShow: SW_SHOWNORMAL,
+        ..Default::default()
     };
-    if (result as isize) <= 32 {
-        bail!("ShellExecuteW runas failed with code {}", result as isize);
+
+    let launched = unsafe { ShellExecuteExW(&mut info) };
+    if launched == 0 {
+        bail!("ShellExecuteExW runas failed with Win32 error {}", unsafe {
+            GetLastError()
+        });
     }
-    Ok(())
+
+    if info.hProcess.is_null() {
+        return Ok(0);
+    }
+
+    let wait_result = unsafe { WaitForSingleObject(info.hProcess, INFINITE) };
+    if wait_result == WAIT_FAILED {
+        let error = unsafe { GetLastError() };
+        unsafe {
+            CloseHandle(info.hProcess);
+        }
+        bail!("WaitForSingleObject failed with Win32 error {error}");
+    }
+    if wait_result != WAIT_OBJECT_0 {
+        unsafe {
+            CloseHandle(info.hProcess);
+        }
+        bail!("unexpected wait result from elevated setup process: {wait_result}");
+    }
+
+    let mut exit_code = 0;
+    let got_exit_code = unsafe { GetExitCodeProcess(info.hProcess, &mut exit_code) };
+    unsafe {
+        CloseHandle(info.hProcess);
+    }
+    if got_exit_code == 0 {
+        bail!("GetExitCodeProcess failed with Win32 error {}", unsafe {
+            GetLastError()
+        });
+    }
+    Ok(exit_code)
 }
 
 #[cfg(windows)]
@@ -615,6 +662,24 @@ mod tests {
                 target_dir: Some(PathBuf::from(r"C:\ClearLine")),
                 quiet: true
             }
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn elevation_args_preserve_target_and_quiet_mode() {
+        assert_eq!(
+            elevation_args(
+                &["--install"],
+                Some(Path::new(r"C:\Program Files\ClearLine")),
+                true
+            ),
+            vec![
+                "--install".to_string(),
+                "--target".to_string(),
+                r"C:\Program Files\ClearLine".to_string(),
+                "--quiet".to_string()
+            ]
         );
     }
 }

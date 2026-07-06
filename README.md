@@ -183,6 +183,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 artifacts\installer\ClearLineSetup.exe
 ```
 
+从非管理员命令行启动安装器时，安装器会触发 UAC，并等待提升后的安装/卸载进程结束后再返回退出码，便于开发期脚本验证真实结果：
+
+```powershell
+.\artifacts\installer\ClearLineSetup.exe --quiet
+```
+
 生成完成后也可以单独验证安装器产物：
 
 ```powershell
