@@ -27,7 +27,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 
 ## Build installer
 
-Install Inno Setup 6, then run:
+Install Inno Setup 6, then run. With winget:
+
+```powershell
+winget install --id JRSoftware.InnoSetup -e
+```
+
+If `ISCC.exe` is not in a standard location, set `INNO_SETUP_ISCC` or pass `-ISCCPath`:
+
+```powershell
+$env:INNO_SETUP_ISCC="C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1
+
+# or
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1 -ISCCPath "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+```
+
+Normal build command:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1

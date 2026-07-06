@@ -10,21 +10,54 @@ function Assert-File {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Required file missing: $Path" }
 }
 
+function Test-ISCCCandidate {
+    param([string]$Path)
+    return ($Path -and (Test-Path -LiteralPath $Path -PathType Leaf))
+}
+
+function Add-ISCCCandidate {
+    param(
+        [System.Collections.Generic.List[string]]$Candidates,
+        [string]$Path
+    )
+    if ($Path -and -not $Candidates.Contains($Path)) { $Candidates.Add($Path) | Out-Null }
+}
+
+function Add-ISCCRegistryCandidates {
+    param([System.Collections.Generic.List[string]]$Candidates)
+    $registryRoots = @(
+        "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "Registry::HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*"
+    )
+    foreach ($root in $registryRoots) {
+        Get-ItemProperty -Path $root -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -like "Inno Setup*" -and $_.InstallLocation } |
+            ForEach-Object { Add-ISCCCandidate -Candidates $Candidates -Path (Join-Path $_.InstallLocation "ISCC.exe") }
+    }
+}
+
 function Find-ISCC {
     param([string]$PreferredPath)
-    $candidates = @()
-    if ($PreferredPath) { $candidates += $PreferredPath }
-    if ($env:INNO_SETUP_ISCC) { $candidates += $env:INNO_SETUP_ISCC }
-    $candidates += @(
-        (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
-        (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"),
-        (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 5\ISCC.exe"),
-        (Join-Path $env:ProgramFiles "Inno Setup 5\ISCC.exe")
-    )
-    foreach ($candidate in $candidates | Where-Object { $_ }) {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return (Resolve-Path -LiteralPath $candidate).Path }
+    $candidates = [System.Collections.Generic.List[string]]::new()
+    Add-ISCCCandidate -Candidates $candidates -Path $PreferredPath
+    Add-ISCCCandidate -Candidates $candidates -Path $env:INNO_SETUP_ISCC
+
+    $pathCommand = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+    if ($pathCommand) { Add-ISCCCandidate -Candidates $candidates -Path $pathCommand.Source }
+
+    Add-ISCCCandidate -Candidates $candidates -Path (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe")
+    Add-ISCCCandidate -Candidates $candidates -Path (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+    Add-ISCCCandidate -Candidates $candidates -Path (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 5\ISCC.exe")
+    Add-ISCCCandidate -Candidates $candidates -Path (Join-Path $env:ProgramFiles "Inno Setup 5\ISCC.exe")
+    Add-ISCCRegistryCandidates -Candidates $candidates
+
+    foreach ($candidate in $candidates) {
+        if (Test-ISCCCandidate -Path $candidate) { return (Resolve-Path -LiteralPath $candidate).Path }
     }
-    throw "ISCC.exe not found. Install Inno Setup 6 or set INNO_SETUP_ISCC to the full ISCC.exe path."
+
+    $installHint = "winget install --id JRSoftware.InnoSetup -e"
+    throw "ISCC.exe not found. Install Inno Setup 6, then rerun this script. Suggested command: $installHint. You can also set INNO_SETUP_ISCC or pass -ISCCPath to the full ISCC.exe path."
 }
 
 $ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path

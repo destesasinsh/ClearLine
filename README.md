@@ -171,7 +171,23 @@ ClearLine 的 GUI 安装器项目位于 `clearline-installer/`，当前使用 In
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1 -SkipCompile
 ```
 
-安装 Inno Setup 6 后生成安装器：
+安装 Inno Setup 6 后生成安装器。可以通过 winget 安装：
+
+```powershell
+winget install --id JRSoftware.InnoSetup -e
+```
+
+如果 `ISCC.exe` 不在标准安装路径，可以设置环境变量或传入路径：
+
+```powershell
+$env:INNO_SETUP_ISCC="C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1
+
+# 或
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1 -ISCCPath "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+```
+
+常规生成命令：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1
