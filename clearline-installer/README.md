@@ -1,0 +1,44 @@
+# ClearLine GUI Installer
+
+This directory contains the first full GUI installer project for ClearLine.
+
+The installer is built with Inno Setup and packages:
+
+- `dist/ClearLine.exe`
+- `dist/models/deepfilternet/*`
+- `clearline-driver/artifacts/package/*`
+- `target/release/clearline-installer-helper.exe`
+
+`clearline-installer-helper.exe` is a native Rust helper. Setup calls it for:
+
+- `install-driver --package <installed-driver-package>`
+- `verify-install --app <install-dir> --require-device`
+- `uninstall-driver`
+
+The formal installer path does not invoke PowerShell wrapper scripts for driver install or uninstall. Existing driver `.ps1` scripts can remain useful for development diagnostics, but they are not part of this GUI installer payload.
+
+## Validate payload without compiling the installer
+
+This command builds the native helper in release mode and validates that app, model, and driver payload files exist. It does not require Inno Setup.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1 -SkipCompile
+```
+
+## Build installer
+
+Install Inno Setup 6, then run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1
+```
+
+Output:
+
+```text
+artifacts\installer\ClearLineSetup.exe
+```
+
+## Notes
+
+This installer requests administrator rights because it installs the ClearLine Virtual Microphone driver. The current development build still depends on the current driver signing state. Public distribution still needs production Authenticode signing for the installer/app and official Microsoft driver signing for the kernel driver package.

@@ -1,5 +1,5 @@
 [workspace]
-members = ["clearline-core", "clearline-app"]
+members = ["clearline-core", "clearline-app", "clearline-installer-helper"]
 resolver = "2"
 
 [workspace.package]

@@ -161,6 +161,30 @@ target/release/clearline-app.exe
 dist/ClearLine.exe
 ```
 
+### GUI 安装器
+
+ClearLine 的 GUI 安装器项目位于 `clearline-installer/`，当前使用 Inno Setup。安装器会打包主程序、DeepFilterNet 模型、ClearLine Virtual Microphone 驱动包和原生 `clearline-installer-helper.exe`；驱动安装、验证、卸载由 helper 调用 Windows 驱动安装接口和 `pnputil` 完成，不再在正式安装流程中依赖 ps1 包装脚本。
+
+先编译原生安装 helper 并验证安装器 payload 是否完整，不调用 Inno Setup：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1 -SkipCompile
+```
+
+安装 Inno Setup 6 后生成安装器：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1
+```
+
+预期输出：
+
+```text
+artifacts\installer\ClearLineSetup.exe
+```
+
+当前 GUI 安装器仍使用现有开发期驱动签名状态。正式公开分发还需要对安装器、主程序和驱动包做生产签名，驱动还需要走 Microsoft 驱动签名流程。
+
 检查 Windows Authenticode 签名：
 
 ```powershell
