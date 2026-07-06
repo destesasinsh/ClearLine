@@ -24,6 +24,7 @@ foreach ($device in $devices) {
         "DEVPKEY_Device_Service",
         "DEVPKEY_Device_Driver",
         "DEVPKEY_Device_ProblemCode",
+        "DEVPKEY_Device_ProblemStatus",
         "DEVPKEY_Device_DevNodeStatus",
         "DEVPKEY_Device_Stack"
     )) {
@@ -51,3 +52,51 @@ try {
 } catch {
     Write-Host "Win32_SoundDevice query failed: $($_.Exception.Message)"
 }
+
+function Test-ClearLineEvent {
+    param([System.Diagnostics.Eventing.Reader.EventRecord]$Event)
+
+    $message = $Event.Message
+    if (-not $message) { return $false }
+    return (
+        $message -like "*ClearLine*" -or
+        $message -like "*clearline*" -or
+        $message -like "*TabletAudioSample*" -or
+        $message -like "*tabletaudiosample*" -or
+        $message -like "*ROOT\CLEARLINEVIRTUALAUDIO*" -or
+        $message -like "*0xC0000428*" -or
+        $message -like "*file hash could not be found*"
+    )
+}
+
+function Write-EventSummary {
+    param(
+        [string]$LogName,
+        [string]$Title,
+        [int[]]$Ids = @()
+    )
+
+    Write-Host ""
+    Write-Host $Title
+    try {
+        $events = @(Get-WinEvent -LogName $LogName -MaxEvents 120 -ErrorAction Stop | Where-Object {
+            (($Ids.Count -eq 0) -or ($Ids -contains $_.Id)) -and (Test-ClearLineEvent -Event $_)
+        } | Select-Object -First 8)
+        if ($events.Count -eq 0) {
+            Write-Host "  <none>"
+            return
+        }
+        foreach ($event in $events) {
+            Write-Host ("  [{0}] {1} #{2} {3}" -f $event.TimeCreated, $event.ProviderName, $event.Id, $event.LevelDisplayName)
+            $message = (($event.Message -split "`r?`n") | Where-Object { $_.Trim().Length -gt 0 } | Select-Object -First 4) -join " "
+            if ($message) {
+                Write-Host "    $message"
+            }
+        }
+    } catch {
+        Write-Host "  query failed: $($_.Exception.Message)"
+    }
+}
+
+Write-EventSummary -LogName "Microsoft-Windows-CodeIntegrity/Operational" -Title "Recent CodeIntegrity events for ClearLine:"
+Write-EventSummary -LogName "System" -Title "Recent System driver-load events for ClearLine:" -Ids @(219, 20001, 20003)

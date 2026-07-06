@@ -54,6 +54,61 @@ function Write-ClearLineRunHeader {
     Write-Host "ClearLine log path: $LogPath"
 }
 
+function Write-TestMachineSecurityStatus {
+    Write-Host ""
+    Write-Host "ClearLine test-machine security status:"
+
+    Write-Host "bcdedit /enum:"
+    try {
+        $bcd = & bcdedit /enum 2>&1 | Out-String
+        if ($bcd.Trim()) {
+            $bcd.Trim() -split "`r?`n" | ForEach-Object { Write-Host "  $_" }
+        } else {
+            Write-Host "  <empty>"
+        }
+    } catch {
+        Write-Host "  query failed: $($_.Exception.Message)"
+    }
+
+    Write-Host "Confirm-SecureBootUEFI:"
+    try {
+        $secureBoot = Confirm-SecureBootUEFI
+        Write-Host "  SecureBoot=$secureBoot"
+    } catch {
+        Write-Host "  query failed: $($_.Exception.Message)"
+    }
+
+    Write-Host "Win32_DeviceGuard:"
+    try {
+        $deviceGuard = Get-CimInstance -Namespace "root/Microsoft/Windows/DeviceGuard" -ClassName "Win32_DeviceGuard" -ErrorAction Stop
+        foreach ($item in @($deviceGuard)) {
+            Write-Host "  VirtualizationBasedSecurityStatus=$($item.VirtualizationBasedSecurityStatus)"
+            Write-Host "  SecurityServicesConfigured=$($item.SecurityServicesConfigured -join ',')"
+            Write-Host "  SecurityServicesRunning=$($item.SecurityServicesRunning -join ',')"
+            Write-Host "  CodeIntegrityPolicyEnforcementStatus=$($item.CodeIntegrityPolicyEnforcementStatus)"
+            Write-Host "  UserModeCodeIntegrityPolicyEnforcementStatus=$($item.UserModeCodeIntegrityPolicyEnforcementStatus)"
+        }
+    } catch {
+        Write-Host "  query failed: $($_.Exception.Message)"
+    }
+
+    Write-Host "HypervisorEnforcedCodeIntegrity:"
+    try {
+        $hvciPath = "HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity"
+        if (Test-Path -LiteralPath $hvciPath) {
+            $hvci = Get-ItemProperty -LiteralPath $hvciPath
+            Write-Host "  Enabled=$($hvci.Enabled)"
+            Write-Host "  WasEnabledBy=$($hvci.WasEnabledBy)"
+            Write-Host "  Locked=$($hvci.Locked)"
+        } else {
+            Write-Host "  registry key missing"
+        }
+    } catch {
+        Write-Host "  query failed: $($_.Exception.Message)"
+    }
+    Write-Host ""
+}
+
 function Test-IsAdmin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -96,6 +151,7 @@ if ($Action -eq "status") {
     Start-ClearLineLog -Path $LogPath
     try {
         Write-ClearLineRunHeader -Action $Action -LogPath $LogPath
+        Write-TestMachineSecurityStatus
         Show-Status
         exit 0
     } finally {
@@ -110,6 +166,7 @@ if (-not (Test-IsAdmin)) {
 Start-ClearLineLog -Path $LogPath
 try {
     Write-ClearLineRunHeader -Action $Action -LogPath $LogPath
+    Write-TestMachineSecurityStatus
     $testSigning = Get-TestSigningStatus
     if ($testSigning -ne "On") {
         Write-Host "TESTSIGNING is Off. Enabling it now..."

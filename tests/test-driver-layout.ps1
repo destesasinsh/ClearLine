@@ -54,6 +54,15 @@ foreach ($needle in $checks) {
     }
 }
 
+$checkDeviceScriptPath = Join-Path $Root "clearline-driver\scripts\check-device.ps1"
+$checkDeviceScript = Get-Content -LiteralPath $checkDeviceScriptPath -Raw
+foreach ($needle in @("DEVPKEY_Device_ProblemStatus", "Microsoft-Windows-CodeIntegrity/Operational")) {
+    if (-not $checkDeviceScript.Contains($needle)) {
+        Write-Host "check-device.ps1 is missing diagnostic marker: $needle"
+        exit 1
+    }
+}
+
 $installScriptPath = Join-Path $Root "clearline-driver\scripts\install-driver.ps1"
 $installScript = Get-Content -LiteralPath $installScriptPath -Raw
 $installChecks = @(
@@ -127,7 +136,11 @@ $prepareLogChecks = @(
     "log.txt",
     "-LogPath",
     "ClearLine git commit",
-    "ClearLine action"
+    "ClearLine action",
+    "Confirm-SecureBootUEFI",
+    "Win32_DeviceGuard",
+    "bcdedit /enum",
+    "HypervisorEnforcedCodeIntegrity"
 )
 foreach ($needle in $prepareLogChecks) {
     if (-not $prepareScript.Contains($needle)) {
