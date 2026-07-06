@@ -54,6 +54,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\i
 
 脚本会请求管理员权限，安装或修复 `Microsoft.WindowsWDK.10.0.26100`，并用 `clearline-driver\wdk-desktop.vsconfig` 给 Visual Studio 2022 添加 `Component.Microsoft.Windows.DriverKit`。
 
+安装后快速确认：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\verify-build-ready.ps1
+```
+
+如果输出 `READY`，就可以继续构建驱动包。
+
 ## 构建驱动包
 
 ```powershell
