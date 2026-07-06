@@ -71,4 +71,41 @@ foreach ($needle in $installChecks) {
     }
 }
 
+$signScriptPath = Join-Path $Root "clearline-driver\scripts\sign-driver.ps1"
+$signScript = Get-Content -LiteralPath $signScriptPath -Raw
+$signChecks = @(
+    "*.sys", "*.dll",
+    "Signing package binaries",
+    "Get-AuthenticodeSignature",
+    "signtool failed for `$FailureKind",
+    "FailureKind `"binary`""
+)
+foreach ($needle in $signChecks) {
+    if (-not $signScript.Contains($needle)) {
+        Write-Host "sign-driver.ps1 is missing binary signing marker: $needle"
+        exit 1
+    }
+}
+
+$verifyScriptPath = Join-Path $Root "clearline-driver\scripts\verify-driver-package.ps1"
+$verifyScript = Get-Content -LiteralPath $verifyScriptPath -Raw
+$verifyChecks = @(
+    "RequireMachineTrustedBinaries",
+    "valid binary signature",
+    "machine-trusted binary signer"
+)
+foreach ($needle in $verifyChecks) {
+    if (-not $verifyScript.Contains($needle)) {
+        Write-Host "verify-driver-package.ps1 is missing binary verification marker: $needle"
+        exit 1
+    }
+}
+
+$prepareScriptPath = Join-Path $Root "clearline-driver\scripts\prepare-test-machine.ps1"
+$prepareScript = Get-Content -LiteralPath $prepareScriptPath -Raw
+if (-not $prepareScript.Contains("-RequireMachineTrustedBinaries")) {
+    Write-Host "prepare-test-machine.ps1 must require machine-trusted binary signatures"
+    exit 1
+}
+
 Write-Host "ClearLine driver layout OK"

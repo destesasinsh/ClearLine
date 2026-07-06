@@ -9,6 +9,7 @@ $ErrorActionPreference = "Stop"
 $envInfo = (& (Join-Path $PSScriptRoot "check-driver-env.ps1") -Json | ConvertFrom-Json).Environment
 $signtool = $envInfo.Signtool
 if (-not $signtool) { throw "signtool.exe not found. Install Windows SDK/WDK." }
+$inf2cat = $envInfo.Inf2Cat
 
 function Test-IsAdmin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -47,17 +48,47 @@ foreach ($storeName in @("Root", "TrustedPublisher")) {
     try { $store.Add($cert) } finally { $store.Close() }
 }
 
-$cats = Get-ChildItem -LiteralPath $PackagePath -Filter "*.cat" -File -ErrorAction Stop
-if ($cats.Count -eq 0) { throw "No .cat files found under $PackagePath" }
-foreach ($cat in $cats) {
+function Invoke-SigntoolSign {
+    param(
+        [Parameter(Mandatory=$true)]
+        [string]$Path,
+        [Parameter(Mandatory=$true)]
+        [string]$FailureKind
+    )
+
     $signtoolArgs = @("sign", "/v", "/fd", "SHA256")
     if ($CurrentUserOnly) {
         $signtoolArgs += @("/s", "My")
     } else {
         $signtoolArgs += @("/sm", "/s", "My")
     }
-    $signtoolArgs += @("/sha1", $cert.Thumbprint, $cat.FullName)
+    $signtoolArgs += @("/sha1", $cert.Thumbprint, $Path)
     & $signtool @signtoolArgs
-    if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($cat.FullName)" }
+    if ($LASTEXITCODE -ne 0) { throw "signtool failed for $FailureKind $Path" }
+
+    $sig = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($sig.Status -ne "Valid" -or -not $sig.SignerCertificate -or $sig.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
+        throw "Signed $FailureKind is not valid with $($cert.Thumbprint): $Path ($($sig.Status))"
+    }
+}
+
+Write-Host "Signing package binaries..."
+$binaries = @()
+foreach ($filter in @("*.sys", "*.dll")) {
+    $binaries += @(Get-ChildItem -LiteralPath $PackagePath -Filter $filter -File -ErrorAction Stop)
+}
+foreach ($binary in $binaries | Sort-Object FullName -Unique) {
+    Invoke-SigntoolSign -Path $binary.FullName -FailureKind "binary"
+}
+
+if (-not $inf2cat) { throw "inf2cat.exe not found. Install Windows SDK/WDK." }
+Write-Host "Regenerating catalog after binary signing..."
+& $inf2cat /driver:$PackagePath /os:10_X64
+if ($LASTEXITCODE -ne 0) { throw "inf2cat failed with exit code $LASTEXITCODE" }
+
+$cats = Get-ChildItem -LiteralPath $PackagePath -Filter "*.cat" -File -ErrorAction Stop
+if ($cats.Count -eq 0) { throw "No .cat files found under $PackagePath" }
+foreach ($cat in $cats) {
+    Invoke-SigntoolSign -Path $cat.FullName -FailureKind "catalog"
 }
 Write-Host "Signed $($cats.Count) catalog file(s) with $storeLocation certificate $($cert.Thumbprint)."

@@ -2,7 +2,8 @@ param(
     [string]$PackagePath = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")) "artifacts\package"),
     [switch]$Json,
     [switch]$RequireSignedCatalog,
-    [switch]$RequireMachineTrustedCatalog
+    [switch]$RequireMachineTrustedCatalog,
+    [switch]$RequireMachineTrustedBinaries
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,7 +15,7 @@ $files = @{}
 
 if ($packageExists) {
     $package = Resolve-Path -LiteralPath $PackagePath
-    foreach ($name in @("ClearLineVirtualAudio.inf", "TabletAudioSample.sys")) {
+    foreach ($name in @("ClearLineVirtualAudio.inf", "TabletAudioSample.sys", "KeywordDetectorContosoAdapter.dll")) {
         $path = Join-Path $package $name
         if (Test-Path -LiteralPath $path) { $files[$name] = (Resolve-Path -LiteralPath $path).Path } else { $missing += $name }
     }
@@ -31,7 +32,43 @@ if ($packageExists) {
     }
 
     $catSignatures = @()
+    $binarySignatures = @()
     $machineTrust = @()
+    foreach ($name in @("TabletAudioSample.sys", "KeywordDetectorContosoAdapter.dll")) {
+        $path = Join-Path $package $name
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+
+        $sig = Get-AuthenticodeSignature -LiteralPath $path
+        $thumbprint = if ($sig.SignerCertificate) { $sig.SignerCertificate.Thumbprint } else { $null }
+        $rootTrusted = $false
+        $publisherTrusted = $false
+        if ($thumbprint) {
+            $rootTrusted = [bool](Get-ChildItem Cert:\LocalMachine\Root -ErrorAction SilentlyContinue | Where-Object Thumbprint -eq $thumbprint | Select-Object -First 1)
+            $publisherTrusted = [bool](Get-ChildItem Cert:\LocalMachine\TrustedPublisher -ErrorAction SilentlyContinue | Where-Object Thumbprint -eq $thumbprint | Select-Object -First 1)
+        }
+
+        $binarySignatures += [pscustomobject]@{
+            Path = $path
+            Status = [string]$sig.Status
+            StatusMessage = [string]$sig.StatusMessage
+            Signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { $null }
+            Thumbprint = $thumbprint
+            LocalMachineRootTrusted = $rootTrusted
+            LocalMachineTrustedPublisher = $publisherTrusted
+        }
+
+        if ($RequireMachineTrustedBinaries -and $sig.Status -ne "Valid") {
+            $missing += "valid binary signature: $name"
+        } elseif ($sig.Status -ne "Valid") {
+            $warnings += "Binary is not valid-signed yet: $name ($($sig.Status))"
+        }
+        if ($RequireMachineTrustedBinaries -and (-not $thumbprint -or -not $rootTrusted -or -not $publisherTrusted)) {
+            $missing += "machine-trusted binary signer: $name"
+        } elseif ($thumbprint -and (-not $rootTrusted -or -not $publisherTrusted)) {
+            $warnings += "Binary signer is not trusted in LocalMachine Root and TrustedPublisher: $name ($thumbprint)"
+        }
+    }
+
     foreach ($cat in $cats) {
         $sig = Get-AuthenticodeSignature -FilePath $cat.FullName
         $thumbprint = if ($sig.SignerCertificate) { $sig.SignerCertificate.Thumbprint } else { $null }
@@ -81,6 +118,7 @@ $result = [pscustomobject]@{
 }
 if ($packageExists) {
     $result | Add-Member -NotePropertyName CatalogSignatures -NotePropertyValue $catSignatures
+    $result | Add-Member -NotePropertyName BinarySignatures -NotePropertyValue $binarySignatures
     $result | Add-Member -NotePropertyName MachineTrust -NotePropertyValue $machineTrust
 }
 
