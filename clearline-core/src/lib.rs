@@ -21,7 +21,7 @@ pub use suppressor::{
     NoiseSuppressor, SuppressionStrength, SuppressorMode, SuppressorRuntimeInfo,
     SuppressorWorkerDiagnostics,
 };
-pub use virtual_mic::{ClearLinePingResponse, VirtualMicControl};
+pub use virtual_mic::{ClearLineBufferStatus, ClearLinePingResponse, VirtualMicControl};
 
 use thiserror::Error;
 

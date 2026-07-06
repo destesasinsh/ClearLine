@@ -125,7 +125,12 @@ $controlChecks = @(
     "CLEARLINE_CONTROL_DEVICE_NAME",
     "CLEARLINE_CONTROL_DOS_SYMBOLIC_LINK",
     "IOCTL_CLEARLINE_PING",
+    "IOCTL_CLEARLINE_WRITE_PCM",
+    "IOCTL_CLEARLINE_GET_BUFFER_STATUS",
     "ClearLinePingResponse",
+    "ClearLineBufferStatus",
+    "ClearLineWritePcmToRingBuffer",
+    "ClearLineGetRingBufferReadableBytes",
     "ClearLineControlDispatchDeviceControl",
     "IoCreateDevice",
     "IoCreateSymbolicLink",
@@ -145,7 +150,18 @@ if (-not (Test-Path -LiteralPath $virtualMicPath)) {
     exit 1
 }
 $virtualMic = Get-Content -LiteralPath $virtualMicPath -Raw
-foreach ($needle in @("CLEARLINE_CONTROL_PATH", "IOCTL_CLEARLINE_PING", "VirtualMicControl", "DeviceIoControl", "ClearLinePingResponse")) {
+foreach ($needle in @(
+    "CLEARLINE_CONTROL_PATH",
+    "IOCTL_CLEARLINE_PING",
+    "IOCTL_CLEARLINE_WRITE_PCM",
+    "IOCTL_CLEARLINE_GET_BUFFER_STATUS",
+    "VirtualMicControl",
+    "DeviceIoControl",
+    "ClearLinePingResponse",
+    "ClearLineBufferStatus",
+    "write_pcm_i16_mono_48k",
+    "buffer_status"
+)) {
     if (-not $virtualMic.Contains($needle)) {
         Write-Host "virtual_mic.rs is missing ClearLine control channel marker: $needle"
         exit 1

@@ -45,10 +45,17 @@ extern "C" DRIVER_UNLOAD DriverUnload;
 
 #define CLEARLINE_CONTROL_DEVICE_NAME      L"\\Device\\ClearLineControl"
 #define CLEARLINE_CONTROL_DOS_SYMBOLIC_LINK L"\\DosDevices\\ClearLineControl"
-#define CLEARLINE_IOCTL_INDEX              0x801
-#define IOCTL_CLEARLINE_PING               CTL_CODE(FILE_DEVICE_UNKNOWN, CLEARLINE_IOCTL_INDEX, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define CLEARLINE_IOCTL_PING_INDEX         0x801
+#define CLEARLINE_IOCTL_WRITE_PCM_INDEX    0x802
+#define CLEARLINE_IOCTL_GET_BUFFER_STATUS_INDEX 0x803
+#define IOCTL_CLEARLINE_PING               CTL_CODE(FILE_DEVICE_UNKNOWN, CLEARLINE_IOCTL_PING_INDEX, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_CLEARLINE_WRITE_PCM          CTL_CODE(FILE_DEVICE_UNKNOWN, CLEARLINE_IOCTL_WRITE_PCM_INDEX, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_CLEARLINE_GET_BUFFER_STATUS  CTL_CODE(FILE_DEVICE_UNKNOWN, CLEARLINE_IOCTL_GET_BUFFER_STATUS_INDEX, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define CLEARLINE_PING_MAGIC               0x436C7243
 #define CLEARLINE_PING_VERSION             1
+#define CLEARLINE_PCM_RING_BUFFER_BYTES    (48000 * sizeof(SHORT) * 2)
+#define CLEARLINE_MAX_PCM_WRITE_BYTES      CLEARLINE_PCM_RING_BUFFER_BYTES
+#define CLEARLINE_POOL_TAG                 'LrLC'
 
 typedef struct _ClearLinePingResponse
 {
@@ -58,10 +65,29 @@ typedef struct _ClearLinePingResponse
     ULONG Channels;
 } ClearLinePingResponse;
 
+typedef struct _ClearLineBufferStatus
+{
+    ULONG CapacityBytes;
+    ULONG ReadableBytes;
+    ULONG WritableBytes;
+    ULONGLONG TotalWrittenBytes;
+    ULONGLONG TotalDroppedBytes;
+    ULONGLONG OverflowCount;
+} ClearLineBufferStatus;
+
 PDEVICE_OBJECT gClearLineControlDeviceObject = NULL;
 PDRIVER_DISPATCH gClearLineSavedCreateDispatch = NULL;
 PDRIVER_DISPATCH gClearLineSavedCloseDispatch = NULL;
 PDRIVER_DISPATCH gClearLineSavedDeviceControlDispatch = NULL;
+KSPIN_LOCK gClearLinePcmRingBufferLock;
+PUCHAR gClearLinePcmRingBuffer = NULL;
+ULONG gClearLinePcmRingBufferCapacity = 0;
+ULONG gClearLinePcmRingBufferReadOffset = 0;
+ULONG gClearLinePcmRingBufferWriteOffset = 0;
+ULONG gClearLinePcmRingBufferReadableBytes = 0;
+ULONGLONG gClearLinePcmTotalWrittenBytes = 0;
+ULONGLONG gClearLinePcmTotalDroppedBytes = 0;
+ULONGLONG gClearLinePcmOverflowCount = 0;
 
 #ifdef _USE_SingleComponentMultiFxStates
 C_ASSERT(sizeof(POHANDLE) == sizeof(PVOID));
@@ -282,6 +308,27 @@ ClearLineCreateControlDevice(
 void
 ClearLineDestroyControlDevice();
 
+NTSTATUS
+ClearLineInitializeRingBuffer();
+
+void
+ClearLineDestroyRingBuffer();
+
+NTSTATUS
+ClearLineWritePcmToRingBuffer(
+    _In_reads_bytes_(BytesToWrite) PUCHAR Source,
+    _In_ ULONG BytesToWrite,
+    _Out_opt_ ULONG* BytesAccepted
+);
+
+ULONG
+ClearLineGetRingBufferReadableBytes();
+
+void
+ClearLineFillBufferStatus(
+    _Out_ ClearLineBufferStatus* Status
+);
+
 //
 // Rendering streams are not saved to a file by default. Use the registry value 
 // DoNotCreateDataFiles (DWORD) = 0 to override this default.
@@ -363,6 +410,189 @@ ClearLineCompleteIrp(
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
 }
 
+#pragma code_seg()
+NTSTATUS
+ClearLineInitializeRingBuffer()
+{
+    if (gClearLinePcmRingBuffer != NULL)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    KeInitializeSpinLock(&gClearLinePcmRingBufferLock);
+
+    gClearLinePcmRingBuffer =
+        static_cast<PUCHAR>(ExAllocatePool2(
+            POOL_FLAG_NON_PAGED,
+            CLEARLINE_PCM_RING_BUFFER_BYTES,
+            CLEARLINE_POOL_TAG));
+    if (gClearLinePcmRingBuffer == NULL)
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    RtlZeroMemory(gClearLinePcmRingBuffer, CLEARLINE_PCM_RING_BUFFER_BYTES);
+    gClearLinePcmRingBufferCapacity = CLEARLINE_PCM_RING_BUFFER_BYTES;
+    gClearLinePcmRingBufferReadOffset = 0;
+    gClearLinePcmRingBufferWriteOffset = 0;
+    gClearLinePcmRingBufferReadableBytes = 0;
+    gClearLinePcmTotalWrittenBytes = 0;
+    gClearLinePcmTotalDroppedBytes = 0;
+    gClearLinePcmOverflowCount = 0;
+
+    return STATUS_SUCCESS;
+}
+
+void
+ClearLineDestroyRingBuffer()
+{
+    PUCHAR bufferToFree = NULL;
+
+    if (gClearLinePcmRingBuffer != NULL)
+    {
+        KIRQL oldIrql;
+        KeAcquireSpinLock(&gClearLinePcmRingBufferLock, &oldIrql);
+        bufferToFree = gClearLinePcmRingBuffer;
+        gClearLinePcmRingBuffer = NULL;
+        gClearLinePcmRingBufferCapacity = 0;
+        gClearLinePcmRingBufferReadOffset = 0;
+        gClearLinePcmRingBufferWriteOffset = 0;
+        gClearLinePcmRingBufferReadableBytes = 0;
+        gClearLinePcmTotalWrittenBytes = 0;
+        gClearLinePcmTotalDroppedBytes = 0;
+        gClearLinePcmOverflowCount = 0;
+        KeReleaseSpinLock(&gClearLinePcmRingBufferLock, oldIrql);
+    }
+
+    if (bufferToFree != NULL)
+    {
+        ExFreePoolWithTag(bufferToFree, CLEARLINE_POOL_TAG);
+    }
+}
+
+ULONG
+ClearLineGetRingBufferReadableBytes()
+{
+    ULONG readableBytes = 0;
+
+    if (gClearLinePcmRingBuffer != NULL)
+    {
+        KIRQL oldIrql;
+        KeAcquireSpinLock(&gClearLinePcmRingBufferLock, &oldIrql);
+        readableBytes = gClearLinePcmRingBufferReadableBytes;
+        KeReleaseSpinLock(&gClearLinePcmRingBufferLock, oldIrql);
+    }
+
+    return readableBytes;
+}
+
+NTSTATUS
+ClearLineWritePcmToRingBuffer(
+    _In_reads_bytes_(BytesToWrite) PUCHAR Source,
+    _In_ ULONG BytesToWrite,
+    _Out_opt_ ULONG* BytesAccepted
+)
+{
+    if (BytesAccepted != NULL)
+    {
+        *BytesAccepted = 0;
+    }
+
+    if ((BytesToWrite % sizeof(SHORT)) != 0 || BytesToWrite > CLEARLINE_MAX_PCM_WRITE_BYTES)
+    {
+        return STATUS_INVALID_BUFFER_SIZE;
+    }
+
+    if (BytesToWrite == 0)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    if (Source == NULL)
+    {
+        return STATUS_INVALID_USER_BUFFER;
+    }
+
+    if (gClearLinePcmRingBuffer == NULL || gClearLinePcmRingBufferCapacity == 0)
+    {
+        return STATUS_DEVICE_NOT_READY;
+    }
+
+    KIRQL oldIrql;
+    KeAcquireSpinLock(&gClearLinePcmRingBufferLock, &oldIrql);
+
+    ULONG bytesToCopy = BytesToWrite;
+    ULONG overflowBytes =
+        (gClearLinePcmRingBufferReadableBytes + bytesToCopy > gClearLinePcmRingBufferCapacity)
+            ? (gClearLinePcmRingBufferReadableBytes + bytesToCopy - gClearLinePcmRingBufferCapacity)
+            : 0;
+    if (overflowBytes > 0)
+    {
+        gClearLinePcmRingBufferReadOffset =
+            (gClearLinePcmRingBufferReadOffset + overflowBytes) % gClearLinePcmRingBufferCapacity;
+        gClearLinePcmRingBufferReadableBytes -= overflowBytes;
+        gClearLinePcmTotalDroppedBytes += overflowBytes;
+        gClearLinePcmOverflowCount++;
+    }
+
+    ULONG firstCopyBytes = bytesToCopy;
+    ULONG bytesUntilWrap = gClearLinePcmRingBufferCapacity - gClearLinePcmRingBufferWriteOffset;
+    if (firstCopyBytes > bytesUntilWrap)
+    {
+        firstCopyBytes = bytesUntilWrap;
+    }
+
+    RtlCopyMemory(
+        gClearLinePcmRingBuffer + gClearLinePcmRingBufferWriteOffset,
+        Source,
+        firstCopyBytes);
+
+    ULONG remainingBytes = bytesToCopy - firstCopyBytes;
+    if (remainingBytes > 0)
+    {
+        RtlCopyMemory(
+            gClearLinePcmRingBuffer,
+            Source + firstCopyBytes,
+            remainingBytes);
+    }
+
+    gClearLinePcmRingBufferWriteOffset =
+        (gClearLinePcmRingBufferWriteOffset + bytesToCopy) % gClearLinePcmRingBufferCapacity;
+    gClearLinePcmRingBufferReadableBytes += bytesToCopy;
+    gClearLinePcmTotalWrittenBytes += bytesToCopy;
+
+    if (BytesAccepted != NULL)
+    {
+        *BytesAccepted = bytesToCopy;
+    }
+
+    KeReleaseSpinLock(&gClearLinePcmRingBufferLock, oldIrql);
+
+    return STATUS_SUCCESS;
+}
+
+void
+ClearLineFillBufferStatus(
+    _Out_ ClearLineBufferStatus* Status
+)
+{
+    RtlZeroMemory(Status, sizeof(ClearLineBufferStatus));
+
+    if (gClearLinePcmRingBuffer != NULL)
+    {
+        KIRQL oldIrql;
+        KeAcquireSpinLock(&gClearLinePcmRingBufferLock, &oldIrql);
+        Status->CapacityBytes = gClearLinePcmRingBufferCapacity;
+        Status->ReadableBytes = gClearLinePcmRingBufferReadableBytes;
+        Status->WritableBytes =
+            gClearLinePcmRingBufferCapacity - gClearLinePcmRingBufferReadableBytes;
+        Status->TotalWrittenBytes = gClearLinePcmTotalWrittenBytes;
+        Status->TotalDroppedBytes = gClearLinePcmTotalDroppedBytes;
+        Status->OverflowCount = gClearLinePcmOverflowCount;
+        KeReleaseSpinLock(&gClearLinePcmRingBufferLock, oldIrql);
+    }
+}
+
 #pragma code_seg("PAGE")
 NTSTATUS
 ClearLineCreateControlDevice(
@@ -382,6 +612,12 @@ ClearLineCreateControlDevice(
     {
         return STATUS_SUCCESS;
     }
+
+    ntStatus = ClearLineInitializeRingBuffer();
+    IF_FAILED_ACTION_JUMP(
+        ntStatus,
+        DPF(D_ERROR, ("ClearLineInitializeRingBuffer failed, 0x%x", ntStatus)),
+        Exit);
 
     ntStatus = IoCreateDevice(
         DriverObject,
@@ -432,6 +668,8 @@ ClearLineDestroyControlDevice()
         IoDeleteDevice(gClearLineControlDeviceObject);
         gClearLineControlDeviceObject = NULL;
     }
+
+    ClearLineDestroyRingBuffer();
 }
 
 #pragma code_seg("PAGE")
@@ -499,6 +737,45 @@ ClearLineControlDispatchDeviceControl(
         response->SampleRateHz = 48000;
         response->Channels = 1;
         information = sizeof(ClearLinePingResponse);
+        ntStatus = STATUS_SUCCESS;
+        break;
+    }
+
+    case IOCTL_CLEARLINE_WRITE_PCM:
+    {
+        if (Irp->AssociatedIrp.SystemBuffer == NULL)
+        {
+            ntStatus = STATUS_INVALID_USER_BUFFER;
+            break;
+        }
+
+        ULONG bytesAccepted = 0;
+        ntStatus = ClearLineWritePcmToRingBuffer(
+            static_cast<PUCHAR>(Irp->AssociatedIrp.SystemBuffer),
+            stack->Parameters.DeviceIoControl.InputBufferLength,
+            &bytesAccepted);
+        information = bytesAccepted;
+        break;
+    }
+
+    case IOCTL_CLEARLINE_GET_BUFFER_STATUS:
+    {
+        if (stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(ClearLineBufferStatus))
+        {
+            ntStatus = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+
+        if (Irp->AssociatedIrp.SystemBuffer == NULL)
+        {
+            ntStatus = STATUS_INVALID_USER_BUFFER;
+            break;
+        }
+
+        ClearLineBufferStatus* status =
+            static_cast<ClearLineBufferStatus*>(Irp->AssociatedIrp.SystemBuffer);
+        ClearLineFillBufferStatus(status);
+        information = sizeof(ClearLineBufferStatus);
         ntStatus = STATUS_SUCCESS;
         break;
     }

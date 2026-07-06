@@ -16,9 +16,9 @@
 - Modify: `tests/test-driver-layout.ps1`
 - Modify: `clearline-core/src/virtual_mic.rs`
 
-- [ ] Add layout checks for `IOCTL_CLEARLINE_WRITE_PCM`, `IOCTL_CLEARLINE_GET_BUFFER_STATUS`, `ClearLineBufferStatus`, and ring buffer markers.
-- [ ] Add Rust unit tests for new IOCTL codes and status struct validation.
-- [ ] Run tests and confirm they fail before implementation:
+- [x] Add layout checks for `IOCTL_CLEARLINE_WRITE_PCM`, `IOCTL_CLEARLINE_GET_BUFFER_STATUS`, `ClearLineBufferStatus`, and ring buffer markers.
+- [x] Add Rust unit tests for new IOCTL codes and status struct validation.
+- [x] Run tests and confirm they fail before implementation:
   - `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-driver-layout.ps1`
   - `cargo test -p clearline-core virtual_mic -- --nocapture`
 
@@ -27,12 +27,12 @@
 **Files:**
 - Modify: `clearline-driver/third_party/windows-driver-samples/audio/sysvad/adapter.cpp`
 
-- [ ] Add `IOCTL_CLEARLINE_WRITE_PCM` and `IOCTL_CLEARLINE_GET_BUFFER_STATUS` constants.
-- [ ] Add a fixed-size nonpaged ring buffer and counters for write bytes, dropped bytes, and overflow count.
-- [ ] Initialize the ring buffer when creating the control device.
-- [ ] Free the ring buffer when destroying the control device.
-- [ ] Implement buffered PCM write handling.
-- [ ] Implement buffer status query handling.
+- [x] Add `IOCTL_CLEARLINE_WRITE_PCM` and `IOCTL_CLEARLINE_GET_BUFFER_STATUS` constants.
+- [x] Add a fixed-size nonpaged ring buffer and counters for write bytes, dropped bytes, and overflow count.
+- [x] Initialize the ring buffer when creating the control device.
+- [x] Free the ring buffer when destroying the control device.
+- [x] Implement buffered PCM write handling.
+- [x] Implement buffer status query handling.
 
 ### Task 3: Rust API and Example
 
@@ -41,10 +41,10 @@
 - Modify: `clearline-core/src/virtual_mic.rs`
 - Create: `clearline-core/examples/inject_virtual_mic_silence.rs`
 
-- [ ] Add `ClearLineBufferStatus` and export it.
-- [ ] Implement `VirtualMicControl::write_pcm_i16_mono_48k()`.
-- [ ] Implement `VirtualMicControl::buffer_status()`.
-- [ ] Add `inject_virtual_mic_silence` example that writes 100 ms of silence and prints status.
+- [x] Add `ClearLineBufferStatus` and export it.
+- [x] Implement `VirtualMicControl::write_pcm_i16_mono_48k()`.
+- [x] Implement `VirtualMicControl::buffer_status()`.
+- [x] Add `inject_virtual_mic_silence` example that writes 100 ms of silence and prints status.
 
 ### Task 4: Verify and Commit
 
