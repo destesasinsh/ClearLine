@@ -61,7 +61,10 @@ $installChecks = @(
     "[Text.Encoding]::Unicode.GetBytes",
     "`$HardwareId +",
     "Remove-ExistingClearLineDevices",
+    "Remove-ExistingClearLineDriverPackages",
     "pnputil /remove-device",
+    "pnputil /delete-driver",
+    "exit code 259",
     "UpdateDriverForPlugAndPlayDevices failed"
 )
 foreach ($needle in $installChecks) {

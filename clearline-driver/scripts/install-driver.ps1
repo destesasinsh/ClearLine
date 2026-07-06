@@ -42,6 +42,32 @@ function Remove-ExistingClearLineDevices {
     }
 }
 
+function Remove-ExistingClearLineDriverPackages {
+    param([string]$HardwareId)
+
+    Write-Host "Removing existing ClearLine driver packages from Driver Store..."
+    $normalizedHardwareId = $HardwareId.ToLowerInvariant()
+    $driverInfs = @(Get-ChildItem -LiteralPath (Join-Path $env:windir "INF") -Filter "oem*.inf" -File -ErrorAction SilentlyContinue | Where-Object {
+        $text = Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue
+        if (-not $text) { return $false }
+        $lower = $text.ToLowerInvariant()
+        return $lower.Contains($normalizedHardwareId) -or $lower.Contains("clearline virtual microphone")
+    })
+
+    if ($driverInfs.Count -eq 0) {
+        Write-Host "No existing ClearLine driver packages found in Driver Store."
+        return
+    }
+
+    foreach ($driverInf in $driverInfs) {
+        Write-Host "Deleting existing driver package: $($driverInf.Name)"
+        & pnputil /delete-driver $driverInf.Name /uninstall /force | Out-Host
+        if ($LASTEXITCODE -ne 0) {
+            throw "pnputil /delete-driver failed for $($driverInf.Name) with exit code $LASTEXITCODE"
+        }
+    }
+}
+
 function Register-RootDevice {
     param([string]$HardwareId, [string]$Description)
 
@@ -115,11 +141,25 @@ $package = Resolve-Path -LiteralPath $PackagePath
 $inf = Join-Path $package "ClearLineVirtualAudio.inf"
 if (-not (Test-Path -LiteralPath $inf)) { throw "ClearLineVirtualAudio.inf not found in package: $package" }
 
-Write-Host "Adding driver package to Driver Store..."
-& pnputil /add-driver $inf /install
-if ($LASTEXITCODE -ne 0) { throw "pnputil /add-driver failed with exit code $LASTEXITCODE" }
-
 Remove-ExistingClearLineDevices
+Remove-ExistingClearLineDriverPackages -HardwareId $HardwareId
+
+Write-Host "Adding driver package to Driver Store..."
+$addDriverOutput = @(& pnputil /add-driver $inf /install 2>&1)
+$addDriverExitCode = $LASTEXITCODE
+$addDriverOutput | Out-Host
+$addDriverText = $addDriverOutput | Out-String
+$isAlreadyCurrent = $addDriverExitCode -eq 259 -and (
+    $addDriverText -match "Already exists" -or
+    $addDriverText -match "up-to-date"
+)
+if ($addDriverExitCode -ne 0 -and -not $isAlreadyCurrent) {
+    throw "pnputil /add-driver failed with exit code $addDriverExitCode"
+}
+if ($isAlreadyCurrent) {
+    Write-Host "pnputil /add-driver returned exit code 259 because the driver package is already current; continuing."
+}
+
 Write-Host "Creating root-enumerated ClearLine virtual audio device..."
 Register-RootDevice -HardwareId $HardwareId -Description "ClearLine Virtual Microphone"
 
