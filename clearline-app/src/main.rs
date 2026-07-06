@@ -743,15 +743,16 @@ impl ClearLineApp {
                         self.save_settings_after_user_change();
                     }
                 }
-                ui.label(
-                    RichText::new("低延迟和高质量均生效")
-                        .size(13.0)
-                        .color(ios_secondary_text()),
-                );
             });
 
             ui.add_space(12.0);
-            ui.horizontal(|ui| {
+            self.auxiliary_toggles_row(ui, is_running);
+        });
+    }
+
+    fn auxiliary_toggles_row(&mut self, ui: &mut egui::Ui, is_running: bool) {
+        ui.horizontal(|ui| {
+            {
                 let selected = self.wind_noise_reduction_enabled;
                 let button = egui::Button::new(
                     RichText::new(wind_reduction_config_label(selected))
@@ -771,16 +772,11 @@ impl ClearLineApp {
                     self.wind_noise_reduction_enabled = !self.wind_noise_reduction_enabled;
                     self.save_settings_after_user_change();
                 }
+            }
 
-                ui.label(
-                    RichText::new("强风噪、喷麦时可开启")
-                        .size(13.0)
-                        .color(ios_secondary_text()),
-                );
-            });
+            ui.add_space(8.0);
 
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
+            {
                 let selected = self.echo_cancellation_enabled;
                 let button = egui::Button::new(
                     RichText::new(echo_cancellation_config_label(selected))
@@ -800,13 +796,7 @@ impl ClearLineApp {
                     self.echo_cancellation_enabled = !self.echo_cancellation_enabled;
                     self.save_settings_after_user_change();
                 }
-
-                ui.label(
-                    RichText::new("使用系统默认播放设备作为参考")
-                        .size(13.0)
-                        .color(ios_secondary_text()),
-                );
-            });
+            }
         });
     }
 
@@ -1951,6 +1941,44 @@ mod tests {
         .expect("valid UTF-8 test fixture");
 
         assert!(!source.contains(&removed_hint));
+    }
+
+    #[test]
+    fn mode_card_omits_extra_toggle_descriptions() {
+        let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
+
+        for removed_copy in [
+            "强风噪、喷麦时可开启",
+            "使用系统默认播放设备作为参考",
+            "低延迟和高质量均生效",
+        ] {
+            assert!(
+                !production_source.contains(removed_copy),
+                "设备页不应再显示额外说明文案：{removed_copy}"
+            );
+        }
+    }
+
+    #[test]
+    fn wind_and_echo_toggles_share_one_compact_row() {
+        let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
+        let row_source = production_source
+            .split("fn auxiliary_toggles_row")
+            .nth(1)
+            .and_then(|source| source.split("fn level_card").next())
+            .expect("auxiliary toggle row should exist");
+
+        assert!(row_source.contains("wind_reduction_config_label(selected)"));
+        assert!(row_source.contains("echo_cancellation_config_label(selected)"));
+        assert_eq!(row_source.matches("ui.horizontal(|ui|").count(), 1);
     }
 
     #[test]
