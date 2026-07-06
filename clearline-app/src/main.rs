@@ -624,15 +624,6 @@ impl ClearLineApp {
                     self.refresh_devices();
                 }
             });
-
-            if is_running {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(running_lock_hint())
-                        .size(13.0)
-                        .color(ios_secondary_text()),
-                );
-            }
         });
     }
 
@@ -747,13 +738,9 @@ impl ClearLineApp {
                     }
                 }
                 ui.label(
-                    RichText::new(if is_running {
-                        running_lock_hint()
-                    } else {
-                        "低延迟和高质量均生效"
-                    })
-                    .size(13.0)
-                    .color(ios_secondary_text()),
+                    RichText::new("低延迟和高质量均生效")
+                        .size(13.0)
+                        .color(ios_secondary_text()),
                 );
             });
 
@@ -780,13 +767,9 @@ impl ClearLineApp {
                 }
 
                 ui.label(
-                    RichText::new(if is_running {
-                        running_lock_hint()
-                    } else {
-                        "强风噪、喷麦时可开启"
-                    })
-                    .size(13.0)
-                    .color(ios_secondary_text()),
+                    RichText::new("强风噪、喷麦时可开启")
+                        .size(13.0)
+                        .color(ios_secondary_text()),
                 );
             });
         });
@@ -1518,10 +1501,6 @@ fn sound_settings_open_failed_status(error: impl std::fmt::Display) -> String {
     format!("打开 Windows 声音设置失败：{error}")
 }
 
-fn running_lock_hint() -> &'static str {
-    "运行中需停止后修改"
-}
-
 fn mode_card_subtitle() -> &'static str {
     ""
 }
@@ -1810,8 +1789,16 @@ mod tests {
     }
 
     #[test]
-    fn running_lock_hint_is_chinese() {
-        assert_eq!(running_lock_hint(), "运行中需停止后修改");
+    fn production_ui_omits_running_lock_hint() {
+        let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
+        let running_hint = ["运行中", "需停止后修改"].concat();
+
+        assert!(!production_source.contains(&running_hint));
+        assert!(!production_source.contains("running_lock_hint()"));
     }
 
     #[test]
@@ -1825,7 +1812,7 @@ mod tests {
         assert!(production_source.contains("ui.add_enabled_ui(!is_running, |ui|"));
         assert!(production_source.contains("ui.add_enabled(!is_running, button)"));
         assert!(!production_source.contains("TextEdit::singleline"));
-        assert!(production_source.contains("运行中需停止后修改"));
+        assert!(!production_source.contains("运行中需停止后修改"));
     }
 
     #[test]
