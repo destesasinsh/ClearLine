@@ -24,8 +24,8 @@ use settings::{
     suppressor_mode_from_setting, suppressor_mode_to_setting, PersistedSettings, SettingsStore,
 };
 
-const INITIAL_WINDOW_SIZE: [f32; 2] = [1085.0, 656.0];
-const MINIMUM_WINDOW_SIZE: [f32; 2] = [988.0, 624.0];
+const INITIAL_WINDOW_SIZE: [f32; 2] = [1085.0, 606.0];
+const MINIMUM_WINDOW_SIZE: [f32; 2] = [1085.0, 606.0];
 const PACKAGED_DEEPFILTER_MODEL_DIR: &str = "models/deepfilternet";
 const DEEPFILTER_MODEL_DIR_ENV: &str = "CLEARLINE_DF_MODEL_DIR";
 
@@ -1857,8 +1857,8 @@ mod tests {
 
     #[test]
     fn window_sizes_match_desktop_layout_defaults() {
-        assert_eq!(initial_window_size(), [1085.0, 656.0]);
-        assert_eq!(minimum_window_size(), [988.0, 624.0]);
+        assert_eq!(initial_window_size(), [1085.0, 606.0]);
+        assert_eq!(minimum_window_size(), [1085.0, 606.0]);
     }
 
     #[test]
