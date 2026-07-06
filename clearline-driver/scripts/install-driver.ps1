@@ -1,16 +1,32 @@
 param(
     [string]$PackagePath = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")) "artifacts\package"),
-    [string]$HardwareId = "Root\ClearLineVirtualAudio"
+    [string]$HardwareId = "Root\ClearLineVirtualAudio",
+    [switch]$NoElevate
 )
 
 $ErrorActionPreference = "Stop"
 
-function Assert-Admin {
+function Test-IsAdmin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        throw "Run this script from an elevated PowerShell window."
-    }
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Assert-Admin {
+    if (Test-IsAdmin) { return }
+    if ($NoElevate) { throw "Run this script from an elevated PowerShell window." }
+    $script = $MyInvocation.MyCommand.Path
+    $argList = @(
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", "`"$script`"",
+        "-PackagePath", "`"$PackagePath`"",
+        "-HardwareId", "`"$HardwareId`"",
+        "-NoElevate"
+    ) -join " "
+    Write-Host "Requesting elevation to install ClearLine virtual audio driver..."
+    $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs -Wait -PassThru
+    exit $proc.ExitCode
 }
 
 function Register-RootDevice {

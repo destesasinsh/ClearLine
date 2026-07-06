@@ -1,12 +1,28 @@
 param(
-    [string]$HardwareId = "Root\ClearLineVirtualAudio"
+    [string]$HardwareId = "Root\ClearLineVirtualAudio",
+    [switch]$NoElevate
 )
 
 $ErrorActionPreference = "Stop"
-$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-$principal = [Security.Principal.WindowsPrincipal]::new($identity)
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw "Run this script from an elevated PowerShell window."
+function Test-IsAdmin {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+if (-not (Test-IsAdmin)) {
+    if ($NoElevate) { throw "Run this script from an elevated PowerShell window." }
+    $script = $MyInvocation.MyCommand.Path
+    $argList = @(
+        "-NoProfile",
+        "-ExecutionPolicy", "Bypass",
+        "-File", "`"$script`"",
+        "-HardwareId", "`"$HardwareId`"",
+        "-NoElevate"
+    ) -join " "
+    Write-Host "Requesting elevation to uninstall ClearLine virtual audio driver..."
+    $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs -Wait -PassThru
+    exit $proc.ExitCode
 }
 
 Write-Host "Removing devices matching $HardwareId"

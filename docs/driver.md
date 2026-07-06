@@ -122,7 +122,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\e
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\sign-driver.ps1
 ```
 
-该脚本创建或复用 `CN=ClearLine Driver Test Certificate`，导入 `LocalMachine\Root` 和 `LocalMachine\TrustedPublisher`，然后签名包内 `.cat`。
+如果只需要验证包签名链路、暂不安装驱动，可以使用当前用户证书签名：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\sign-driver.ps1 -CurrentUserOnly
+```
+
+管理员模式下，该脚本创建或复用 `CN=ClearLine Driver Test Certificate`，导入 `LocalMachine\Root` 和 `LocalMachine\TrustedPublisher`，然后签名包内 `.cat`。
 
 ## 安装
 

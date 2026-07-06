@@ -4,7 +4,8 @@ param(
     [ValidateSet("x64", "Win32", "ARM64")]
     [string]$Platform = "x64",
     [switch]$SkipEnvironmentCheck,
-    [switch]$NoSign
+    [switch]$NoSign,
+    [switch]$EnableSpectreMitigation
 )
 
 $ErrorActionPreference = "Stop"
@@ -13,27 +14,28 @@ $driverRoot = Resolve-Path (Join-Path $scriptDir "..");
 $repoRoot = Resolve-Path (Join-Path $driverRoot "..");
 $sysvadRoot = Join-Path $driverRoot "third_party\windows-driver-samples\audio\sysvad"
 $solution = Join-Path $sysvadRoot "sysvad.sln"
+$endpointsProject = Join-Path $sysvadRoot "EndpointsCommon\EndpointsCommon.vcxproj"
+$keywordProject = Join-Path $sysvadRoot "KeywordDetectorAdapter\KeywordDetectorContosoAdapter.vcxproj"
+$tabletProject = Join-Path $sysvadRoot "TabletAudioSample\TabletAudioSample.vcxproj"
 $packageOut = Join-Path $driverRoot "artifacts\package"
 $clearLineInf = Join-Path $driverRoot "ClearLineVirtualAudio\ClearLineVirtualAudio.inf"
 
-if (-not (Test-Path -LiteralPath $solution)) {
-    throw "SYSVAD solution not found: $solution"
+foreach ($project in @($endpointsProject, $keywordProject, $tabletProject)) {
+    if (-not (Test-Path -LiteralPath $project)) {
+        throw "Required SYSVAD project not found: $project"
+    }
 }
 if (-not (Test-Path -LiteralPath $clearLineInf)) {
     throw "ClearLine INF not found: $clearLineInf"
 }
 
 $envInfo = $null
-if (-not $SkipEnvironmentCheck) {
-    $envJson = & (Join-Path $scriptDir "check-driver-env.ps1") -Json -RequireBuildTools
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host $envJson
-        throw "Driver build environment is not ready. Run clearline-driver\scripts\check-driver-env.ps1 and install the missing components."
-    }
-    $envInfo = $envJson | ConvertFrom-Json
-} else {
-    $envJson = & (Join-Path $scriptDir "check-driver-env.ps1") -Json
-    $envInfo = $envJson | ConvertFrom-Json
+$envJson = & (Join-Path $scriptDir "check-driver-env.ps1") -Json
+$envInfo = $envJson | ConvertFrom-Json
+
+if (-not $SkipEnvironmentCheck -and -not $envInfo.BuildReady) {
+    Write-Host $envJson
+    throw "Driver build environment is not ready. Run clearline-driver\scripts\check-driver-env.ps1 and install the missing components."
 }
 
 $vsDevCmd = $envInfo.Environment.VsDevCmd
@@ -42,12 +44,17 @@ if (-not $vsDevCmd -or -not $msbuild) {
     throw "Visual Studio build tools are not available. Run clearline-driver\scripts\check-driver-env.ps1."
 }
 
-$buildCmd = @"
-call "$vsDevCmd" -arch=amd64 -host_arch=amd64
-"$msbuild" "$solution" /m /restore /p:Configuration=$Configuration /p:Platform=$Platform /v:minimal
-"@
+$spectre = if ($EnableSpectreMitigation) { "true" } else { "false" }
+$projects = @($endpointsProject, $keywordProject, $tabletProject)
+$buildLines = @(
+    "call `"$vsDevCmd`" -arch=amd64 -host_arch=amd64"
+)
+foreach ($project in $projects) {
+    $buildLines += "`"$msbuild`" `"$project`" /m /restore /p:Configuration=$Configuration /p:Platform=$Platform /p:SpectreMitigation=$spectre /v:minimal"
+}
+$buildCmd = $buildLines -join "`r`n"
 
-Write-Host "Building SYSVAD baseline for ClearLine..."
+Write-Host "Building ClearLine SYSVAD baseline projects..."
 $tempCmd = Join-Path ([IO.Path]::GetTempPath()) ("clearline-build-driver-" + [Guid]::NewGuid().ToString("N") + ".cmd")
 Set-Content -LiteralPath $tempCmd -Value $buildCmd -Encoding ASCII
 try {
@@ -67,6 +74,9 @@ if (-not ($builtFiles | Where-Object Name -eq "TabletAudioSample.sys" | Select-O
     throw "Build finished but TabletAudioSample.sys was not found under $sysvadRoot"
 }
 
+if (Test-Path -LiteralPath $packageOut) {
+    Remove-Item -LiteralPath $packageOut -Recurse -Force
+}
 New-Item -ItemType Directory -Force -Path $packageOut | Out-Null
 Copy-Item -LiteralPath $clearLineInf -Destination (Join-Path $packageOut "ClearLineVirtualAudio.inf") -Force
 foreach ($name in @("TabletAudioSample.sys", "KeywordDetectorContosoAdapter.dll")) {
