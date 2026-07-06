@@ -13,11 +13,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let after = control.buffer_status()?;
     println!(
-        "ClearLine PCM injection OK: wrote={} bytes, readable {} -> {}, capacity={} bytes, overflows={}",
+        "ClearLine PCM injection OK: wrote={} bytes, readable {} -> {}, capacity={} bytes, read={}, underruns={}, underrun_bytes={}, overflows={}",
         accepted_bytes,
         before.readable_bytes(),
         after.readable_bytes(),
         after.capacity_bytes(),
+        after.total_read_bytes(),
+        after.underrun_count(),
+        after.total_underrun_bytes(),
         after.overflow_count()
     );
 

@@ -7,6 +7,7 @@ $ErrorActionPreference = "Stop"
 $required = @(
     "clearline-driver\ClearLineVirtualAudio\ClearLineVirtualAudio.vcxproj",
     "clearline-driver\ClearLineVirtualAudio\ClearLineVirtualAudio.inf",
+    "clearline-driver\third_party\windows-driver-samples\audio\sysvad\clearline_ringbuffer.h",
     "clearline-driver\third_party\windows-driver-samples\audio\sysvad\sysvad.sln",
     "clearline-driver\third_party\windows-driver-samples\audio\sysvad\TabletAudioSample\TabletAudioSample.vcxproj",
     "clearline-driver\third_party\windows-driver-samples\wil\include\wil\result.h",
@@ -130,7 +131,12 @@ $controlChecks = @(
     "ClearLinePingResponse",
     "ClearLineBufferStatus",
     "ClearLineWritePcmToRingBuffer",
+    "ClearLineReadPcmFromRingBuffer",
+    "ClearLineFillCaptureBuffer",
     "ClearLineGetRingBufferReadableBytes",
+    "TotalReadBytes",
+    "TotalUnderrunBytes",
+    "UnderrunCount",
     "ClearLineControlDispatchDeviceControl",
     "IoCreateDevice",
     "IoCreateSymbolicLink",
@@ -140,6 +146,34 @@ $controlChecks = @(
 foreach ($needle in $controlChecks) {
     if (-not $adapter.Contains($needle)) {
         Write-Host "adapter.cpp is missing ClearLine control channel marker: $needle"
+        exit 1
+    }
+}
+
+$ringBufferHeaderPath = Join-Path $Root "clearline-driver\third_party\windows-driver-samples\audio\sysvad\clearline_ringbuffer.h"
+$ringBufferHeader = Get-Content -LiteralPath $ringBufferHeaderPath -Raw
+foreach ($needle in @(
+    "IOCTL_CLEARLINE_WRITE_PCM",
+    "IOCTL_CLEARLINE_GET_BUFFER_STATUS",
+    "ClearLineBufferStatus",
+    "ClearLineReadPcmFromRingBuffer",
+    "ClearLineFillCaptureBuffer"
+)) {
+    if (-not $ringBufferHeader.Contains($needle)) {
+        Write-Host "clearline_ringbuffer.h is missing shared ring buffer marker: $needle"
+        exit 1
+    }
+}
+
+$waveRtStreamPath = Join-Path $Root "clearline-driver\third_party\windows-driver-samples\audio\sysvad\EndpointsCommon\minwavertstream.cpp"
+$waveRtStream = Get-Content -LiteralPath $waveRtStreamPath -Raw
+foreach ($needle in @(
+    "clearline_ringbuffer.h",
+    "ClearLineFillCaptureBuffer",
+    "m_pDmaBuffer + bufferOffset"
+)) {
+    if (-not $waveRtStream.Contains($needle)) {
+        Write-Host "minwavertstream.cpp is missing ClearLine capture output marker: $needle"
         exit 1
     }
 }
@@ -159,6 +193,9 @@ foreach ($needle in @(
     "DeviceIoControl",
     "ClearLinePingResponse",
     "ClearLineBufferStatus",
+    "total_read_bytes",
+    "total_underrun_bytes",
+    "underrun_count",
     "write_pcm_i16_mono_48k",
     "buffer_status"
 )) {

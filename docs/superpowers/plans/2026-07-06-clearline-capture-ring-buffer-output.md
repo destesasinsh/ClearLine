@@ -16,9 +16,9 @@
 - Modify: `tests/test-driver-layout.ps1`
 - Modify: `clearline-core/src/virtual_mic.rs`
 
-- [ ] Add layout checks for `clearline_ringbuffer.h`, `ClearLineReadPcmFromRingBuffer`, `ClearLineFillCaptureBuffer`, `TotalReadBytes`, `TotalUnderrunBytes`, and `UnderrunCount`.
-- [ ] Add Rust unit-test coverage for new `ClearLineBufferStatus` read/underrun getters.
-- [ ] Run tests and confirm failure before implementation:
+- [x] Add layout checks for `clearline_ringbuffer.h`, `ClearLineReadPcmFromRingBuffer`, `ClearLineFillCaptureBuffer`, `TotalReadBytes`, `TotalUnderrunBytes`, and `UnderrunCount`.
+- [x] Add Rust unit-test coverage for new `ClearLineBufferStatus` read/underrun getters.
+- [x] Run tests and confirm failure before implementation:
   - `powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\test-driver-layout.ps1`
   - `cargo test -p clearline-core virtual_mic -- --nocapture`
 
@@ -28,10 +28,10 @@
 - Create: `clearline-driver/third_party/windows-driver-samples/audio/sysvad/clearline_ringbuffer.h`
 - Modify: `clearline-driver/third_party/windows-driver-samples/audio/sysvad/adapter.cpp`
 
-- [ ] Move shared ClearLine IOCTL constants and `ClearLineBufferStatus` into `clearline_ringbuffer.h`.
-- [ ] Include the header from `adapter.cpp`.
-- [ ] Remove duplicate local struct definitions from `adapter.cpp`.
-- [ ] Add ring-buffer read counters and underrun counters.
+- [x] Move shared ClearLine IOCTL constants and `ClearLineBufferStatus` into `clearline_ringbuffer.h`.
+- [x] Include the header from `adapter.cpp`.
+- [x] Remove duplicate local struct definitions from `adapter.cpp`.
+- [x] Add ring-buffer read counters and underrun counters.
 
 ### Task 3: Driver Capture Consumer
 
@@ -39,10 +39,10 @@
 - Modify: `clearline-driver/third_party/windows-driver-samples/audio/sysvad/adapter.cpp`
 - Modify: `clearline-driver/third_party/windows-driver-samples/audio/sysvad/EndpointsCommon/minwavertstream.cpp`
 
-- [ ] Implement `ClearLineReadPcmFromRingBuffer()` that consumes available bytes and zero-fills short reads via caller helper.
-- [ ] Implement `ClearLineFillCaptureBuffer()` that reads into a destination buffer and fills missing bytes with silence.
-- [ ] Include `clearline_ringbuffer.h` in `minwavertstream.cpp`.
-- [ ] Replace capture `WriteBytes()` sine generation with `ClearLineFillCaptureBuffer()`.
+- [x] Implement `ClearLineReadPcmFromRingBuffer()` that consumes available bytes and zero-fills short reads via caller helper.
+- [x] Implement `ClearLineFillCaptureBuffer()` that reads into a destination buffer and fills missing bytes with silence.
+- [x] Include `clearline_ringbuffer.h` in `minwavertstream.cpp`.
+- [x] Replace capture `WriteBytes()` sine generation with `ClearLineFillCaptureBuffer()`.
 
 ### Task 4: Rust Status and Sine Example
 
@@ -50,9 +50,9 @@
 - Modify: `clearline-core/src/virtual_mic.rs`
 - Create: `clearline-core/examples/inject_virtual_mic_sine.rs`
 
-- [ ] Extend `ClearLineBufferStatus` with getters for `total_read_bytes`, `total_underrun_bytes`, and `underrun_count`.
-- [ ] Add `inject_virtual_mic_sine` example that continuously injects 440 Hz mono i16 PCM for 30 seconds.
-- [ ] Print buffer status once per second while injecting.
+- [x] Extend `ClearLineBufferStatus` with getters for `total_read_bytes`, `total_underrun_bytes`, and `underrun_count`.
+- [x] Add `inject_virtual_mic_sine` example that continuously injects 440 Hz mono i16 PCM for 30 seconds.
+- [x] Print buffer status once per second while injecting.
 
 ### Task 5: Verify and Commit
 

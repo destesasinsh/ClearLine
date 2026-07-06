@@ -85,6 +85,9 @@ pub struct ClearLineBufferStatus {
     total_written_bytes: u64,
     total_dropped_bytes: u64,
     overflow_count: u64,
+    total_read_bytes: u64,
+    total_underrun_bytes: u64,
+    underrun_count: u64,
 }
 
 impl ClearLineBufferStatus {
@@ -110,6 +113,18 @@ impl ClearLineBufferStatus {
 
     pub fn overflow_count(self) -> u64 {
         self.overflow_count
+    }
+
+    pub fn total_read_bytes(self) -> u64 {
+        self.total_read_bytes
+    }
+
+    pub fn total_underrun_bytes(self) -> u64 {
+        self.total_underrun_bytes
+    }
+
+    pub fn underrun_count(self) -> u64 {
+        self.underrun_count
     }
 }
 
@@ -273,6 +288,9 @@ fn platform_buffer_status(path: &str) -> ClearLineResult<ClearLineBufferStatus> 
         total_written_bytes: 0,
         total_dropped_bytes: 0,
         overflow_count: 0,
+        total_read_bytes: 0,
+        total_underrun_bytes: 0,
+        underrun_count: 0,
     };
     let mut bytes_returned = 0u32;
     let ok = unsafe {
@@ -423,6 +441,9 @@ mod tests {
             total_written_bytes: 9_600,
             total_dropped_bytes: 0,
             overflow_count: 0,
+            total_read_bytes: 3_200,
+            total_underrun_bytes: 1_600,
+            underrun_count: 2,
         };
 
         assert_eq!(status.capacity_bytes(), 192_000);
@@ -431,5 +452,8 @@ mod tests {
         assert_eq!(status.total_written_bytes(), 9_600);
         assert_eq!(status.total_dropped_bytes(), 0);
         assert_eq!(status.overflow_count(), 0);
+        assert_eq!(status.total_read_bytes(), 3_200);
+        assert_eq!(status.total_underrun_bytes(), 1_600);
+        assert_eq!(status.underrun_count(), 2);
     }
 }
