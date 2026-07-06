@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod settings;
+
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use clearline_core::{
