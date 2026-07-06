@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod settings;
+mod windows_settings;
 
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
