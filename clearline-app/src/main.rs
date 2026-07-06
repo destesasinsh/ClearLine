@@ -11,6 +11,10 @@ use clearline_core::{
 };
 use eframe::egui;
 use egui::{Color32, FontData, FontDefinitions, FontFamily, RichText, Stroke, Vec2};
+use settings::{
+    suppression_strength_from_setting, suppression_strength_to_setting,
+    suppressor_mode_from_setting, suppressor_mode_to_setting, PersistedSettings, SettingsStore,
+};
 
 const WINDOW_SCALE: f32 = 1.3;
 const BASE_INITIAL_WINDOW_SIZE: [f32; 2] = [920.0, 560.0];
@@ -64,6 +68,9 @@ struct ClearLineApp {
     pipeline: AudioPipeline,
     input_level: f32,
     status_message: String,
+    settings_store: Option<SettingsStore>,
+    pending_settings: Option<PersistedSettings>,
+    settings_loaded: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,7 +160,50 @@ fn resolve_device_id_from_settings<'a>(
 
 impl ClearLineApp {
     fn new() -> Self {
-        let mut app = Self {
+        let (settings_store, pending_settings, status_message, settings_loaded) =
+            match SettingsStore::new() {
+                Ok(store) => match store.load() {
+                    Ok(settings) => {
+                        let loaded = settings.is_some();
+                        let status = if loaded {
+                            "已加载本地设置".to_owned()
+                        } else {
+                            "正在初始化设备列表".to_owned()
+                        };
+                        (Some(store), settings, status, loaded)
+                    }
+                    Err(error) => (
+                        Some(store),
+                        None,
+                        format!("设置文件无效，已使用默认设置：{error}"),
+                        false,
+                    ),
+                },
+                Err(error) => (
+                    None,
+                    None,
+                    format!("设置目录不可用，已使用默认设置：{error}"),
+                    false,
+                ),
+            };
+
+        let mut app = Self::new_with_settings_for_tests(
+            settings_store,
+            pending_settings,
+            status_message,
+            settings_loaded,
+        );
+        app.refresh_devices();
+        app
+    }
+
+    fn new_with_settings_for_tests(
+        settings_store: Option<SettingsStore>,
+        pending_settings: Option<PersistedSettings>,
+        status_message: String,
+        settings_loaded: bool,
+    ) -> Self {
+        Self {
             enumerator: CpalDeviceEnumerator,
             devices: Vec::new(),
             output_devices: Vec::new(),
@@ -166,10 +216,16 @@ impl ClearLineApp {
             selected_tab: default_app_tab(),
             pipeline: AudioPipeline::new(),
             input_level: 0.0,
-            status_message: "正在初始化设备列表".to_owned(),
-        };
-        app.refresh_devices();
-        app
+            status_message,
+            settings_store,
+            pending_settings,
+            settings_loaded,
+        }
+    }
+
+    #[cfg(test)]
+    fn new_without_loading_settings_for_tests() -> Self {
+        Self::new_with_settings_for_tests(None, None, "正在初始化设备列表".to_owned(), false)
     }
 
     fn refresh_devices(&mut self) {
@@ -182,21 +238,27 @@ impl ClearLineApp {
                 self.output_devices = output_devices;
                 self.ensure_selected_input_device();
                 self.ensure_selected_output_device();
-                self.status_message =
-                    match (self.devices.is_empty(), self.output_devices.is_empty()) {
-                        (true, true) => {
-                            "未找到输入和输出设备。请检查 Windows 音频设备。".to_owned()
-                        }
-                        (true, false) => {
-                            "未找到输入设备。请检查 Windows 麦克风权限和录音设备。".to_owned()
-                        }
-                        (false, true) => "未找到输出设备。请检查 Windows 播放设备。".to_owned(),
-                        (false, false) => format!(
-                            "已找到 {} 个输入设备、{} 个输出设备",
-                            self.devices.len(),
-                            self.output_devices.len()
-                        ),
-                    };
+                self.apply_pending_settings_after_refresh();
+                if self.devices.is_empty()
+                    || self.output_devices.is_empty()
+                    || self.status_message == "正在初始化设备列表"
+                {
+                    self.status_message =
+                        match (self.devices.is_empty(), self.output_devices.is_empty()) {
+                            (true, true) => {
+                                "未找到输入和输出设备。请检查 Windows 音频设备。".to_owned()
+                            }
+                            (true, false) => {
+                                "未找到输入设备。请检查 Windows 麦克风权限和录音设备。".to_owned()
+                            }
+                            (false, true) => "未找到输出设备。请检查 Windows 播放设备。".to_owned(),
+                            (false, false) => format!(
+                                "已找到 {} 个输入设备、{} 个输出设备",
+                                self.devices.len(),
+                                self.output_devices.len()
+                            ),
+                        };
+                }
             }
             (Err(error), _) => {
                 self.devices.clear();
@@ -277,6 +339,70 @@ impl ClearLineApp {
         self.output_devices
             .iter()
             .find(|device| device.id() == selected)
+    }
+
+    fn apply_pending_settings_after_refresh(&mut self) {
+        let Some(settings) = self.pending_settings.take() else {
+            return;
+        };
+
+        self.suppressor_mode =
+            SuppressorModeSelection(suppressor_mode_from_setting(&settings.suppressor_mode));
+        self.suppression_strength =
+            suppression_strength_from_setting(&settings.suppression_strength);
+        self.wind_noise_reduction_enabled = settings.wind_noise_reduction_enabled;
+        self.deepfilter_model_dir = settings.deepfilter_model_dir.clone();
+
+        self.selected_device_id = resolve_input_device_from_settings(
+            settings.input_device_id.as_deref(),
+            settings.input_device_name.as_deref(),
+            &self.devices,
+        );
+        self.selected_output_device_id = resolve_output_device_from_settings(
+            settings.output_device_id.as_deref(),
+            settings.output_device_name.as_deref(),
+            &self.output_devices,
+        );
+
+        let input_fell_back = settings.input_device_id.as_deref().is_some_and(|saved| {
+            self.selected_device_id.as_ref().map(DeviceId::as_str) != Some(saved)
+        });
+        let output_fell_back = settings.output_device_id.as_deref().is_some_and(|saved| {
+            self.selected_output_device_id
+                .as_ref()
+                .map(DeviceId::as_str)
+                != Some(saved)
+        });
+
+        if input_fell_back || output_fell_back {
+            self.status_message = "已加载本地设置，部分设备不可用，已使用可用设备".to_owned();
+        } else if self.settings_loaded {
+            self.status_message = "已加载本地设置".to_owned();
+        }
+    }
+
+    fn persisted_settings_snapshot(&self) -> PersistedSettings {
+        let input = self.selected_device();
+        let output = self.selected_output_device();
+
+        PersistedSettings {
+            version: settings::SETTINGS_VERSION,
+            input_device_id: self
+                .selected_device_id
+                .as_ref()
+                .map(|id| id.as_str().to_owned()),
+            input_device_name: input.map(|device| device.name().to_owned()),
+            output_device_id: self
+                .selected_output_device_id
+                .as_ref()
+                .map(|id| id.as_str().to_owned()),
+            output_device_name: output.map(|device| device.name().to_owned()),
+            suppressor_mode: suppressor_mode_to_setting(self.suppressor_mode.value()).to_owned(),
+            suppression_strength: suppression_strength_to_setting(self.suppression_strength)
+                .to_owned(),
+            wind_noise_reduction_enabled: self.wind_noise_reduction_enabled,
+            deepfilter_model_dir: self.deepfilter_model_dir.clone(),
+        }
     }
 
     fn start_pipeline(&mut self) {
@@ -1527,6 +1653,73 @@ mod tests {
             .as_str(),
             "default-out"
         );
+    }
+
+    #[test]
+    fn app_settings_snapshot_includes_current_choices() {
+        let mut app = ClearLineApp::new_without_loading_settings_for_tests();
+        app.devices = vec![AudioInputDevice::new("mic-id", "Saved Mic", true)];
+        app.output_devices = vec![AudioOutputDevice::new("out-id", "Saved Output", true)];
+        app.selected_device_id = Some(DeviceId::new("mic-id"));
+        app.selected_output_device_id = Some(DeviceId::new("out-id"));
+        app.suppressor_mode = SuppressorModeSelection(SuppressorMode::HighQuality);
+        app.suppression_strength = clearline_core::SuppressionStrength::Strong;
+        app.wind_noise_reduction_enabled = true;
+        app.deepfilter_model_dir = r"E:\Dev\模型onnx".to_owned();
+
+        let settings = app.persisted_settings_snapshot();
+
+        assert_eq!(settings.input_device_id.as_deref(), Some("mic-id"));
+        assert_eq!(settings.input_device_name.as_deref(), Some("Saved Mic"));
+        assert_eq!(settings.output_device_id.as_deref(), Some("out-id"));
+        assert_eq!(settings.output_device_name.as_deref(), Some("Saved Output"));
+        assert_eq!(settings.suppressor_mode, settings::MODE_HIGH_QUALITY);
+        assert_eq!(settings.suppression_strength, settings::STRENGTH_STRONG);
+        assert!(settings.wind_noise_reduction_enabled);
+        assert_eq!(settings.deepfilter_model_dir, r"E:\Dev\模型onnx");
+    }
+
+    #[test]
+    fn app_applies_loaded_settings_to_fields_and_devices() {
+        let mut app = ClearLineApp::new_without_loading_settings_for_tests();
+        app.devices = vec![
+            AudioInputDevice::new("default-mic", "Default Mic", true),
+            AudioInputDevice::new("saved-mic", "Saved Mic", false),
+        ];
+        app.output_devices = vec![
+            AudioOutputDevice::new("default-out", "Default Output", true),
+            AudioOutputDevice::new("saved-out", "Saved Output", false),
+        ];
+        app.pending_settings = Some(PersistedSettings {
+            input_device_id: Some("saved-mic".to_owned()),
+            input_device_name: Some("Saved Mic".to_owned()),
+            output_device_id: Some("saved-out".to_owned()),
+            output_device_name: Some("Saved Output".to_owned()),
+            suppressor_mode: settings::MODE_HIGH_QUALITY.to_owned(),
+            suppression_strength: settings::STRENGTH_GENTLE.to_owned(),
+            wind_noise_reduction_enabled: true,
+            deepfilter_model_dir: r"E:\Dev\模型onnx".to_owned(),
+            ..PersistedSettings::default()
+        });
+
+        app.apply_pending_settings_after_refresh();
+
+        assert_eq!(
+            app.selected_device_id.as_ref().unwrap().as_str(),
+            "saved-mic"
+        );
+        assert_eq!(
+            app.selected_output_device_id.as_ref().unwrap().as_str(),
+            "saved-out"
+        );
+        assert_eq!(app.suppressor_mode.value(), SuppressorMode::HighQuality);
+        assert_eq!(
+            app.suppression_strength,
+            clearline_core::SuppressionStrength::Gentle
+        );
+        assert!(app.wind_noise_reduction_enabled);
+        assert_eq!(app.deepfilter_model_dir, r"E:\Dev\模型onnx");
+        assert!(app.pending_settings.is_none());
     }
 
     #[test]
