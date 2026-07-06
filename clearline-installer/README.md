@@ -1,49 +1,25 @@
-# ClearLine GUI Installer
+# ClearLine self-contained installer
 
-This directory contains the first full GUI installer project for ClearLine.
+This directory contains build and verification scripts for the native Rust ClearLine installer. The generated installer is a single self-contained `ClearLineSetup.exe` and does not require users to install any external setup runtime.
 
-The installer is built with Inno Setup and packages:
+The installer embeds:
 
 - `dist/ClearLine.exe`
-- `dist/models/deepfilternet/*`
+- `dist/models/deepfilternet/*` required by runtime
 - `clearline-driver/artifacts/package/*`
 - `target/release/clearline-installer-helper.exe`
 
-`clearline-installer-helper.exe` is a native Rust helper. Setup calls it for:
+At install time, `ClearLineSetup.exe` elevates with UAC when needed, extracts the embedded payload to `%ProgramFiles%\ClearLine`, registers uninstall information, creates a Start Menu entry, and calls the native helper for driver install/verification.
 
-- `install-driver --package <installed-driver-package>`
-- `verify-install --app <install-dir> --require-device`
-- `uninstall-driver`
+At uninstall time, the installed setup exe calls the helper to remove the driver, removes registry/shortcut entries, and deletes the install directory.
 
-The formal installer path does not invoke PowerShell wrapper scripts for driver install or uninstall. Existing driver `.ps1` scripts can remain useful for development diagnostics, but they are not part of this GUI installer payload.
-
-## Validate payload without compiling the installer
-
-This command builds the native helper in release mode and validates that app, model, and driver payload files exist. It does not require Inno Setup.
+## Validate payload without building the installer
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1 -SkipCompile
 ```
 
 ## Build installer
-
-Install Inno Setup 6, then run. With winget:
-
-```powershell
-winget install --id JRSoftware.InnoSetup -e
-```
-
-If `ISCC.exe` is not in a standard location, set `INNO_SETUP_ISCC` or pass `-ISCCPath`:
-
-```powershell
-$env:INNO_SETUP_ISCC="C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1
-
-# or
-powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1 -ISCCPath "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-```
-
-Normal build command:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1
@@ -62,6 +38,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 ```
 
 The verifier prints file size, SHA256, version information, and Authenticode status. Unsigned development builds produce a warning but remain usable for local testing.
+
+## Verify installed state
+
+After running `ClearLineSetup.exe`, verify installed files, uninstall registry entry, Start Menu entry, helper verification, and the ClearLine virtual microphone device:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-installed-clearline.ps1
+```
+
+To verify only files/registry while skipping the PnP device check:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-installed-clearline.ps1 -SkipDevice
+```
+
+After uninstalling, verify cleanup:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-uninstalled-clearline.ps1
+```
 
 ## Notes
 

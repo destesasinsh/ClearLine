@@ -161,33 +161,17 @@ target/release/clearline-app.exe
 dist/ClearLine.exe
 ```
 
-### GUI 安装器
+### 自包含安装器
 
-ClearLine 的 GUI 安装器项目位于 `clearline-installer/`，当前使用 Inno Setup。安装器会打包主程序、DeepFilterNet 模型、ClearLine Virtual Microphone 驱动包和原生 `clearline-installer-helper.exe`；驱动安装、验证、卸载由 helper 调用 Windows 驱动安装接口和 `pnputil` 完成，不再在正式安装流程中依赖 ps1 包装脚本。
+ClearLine 的安装器项目位于 `clearline-setup/` 和 `clearline-installer/`。当前主路径是 Rust 原生自包含安装器：生成的 `ClearLineSetup.exe` 已内嵌主程序、DeepFilterNet 模型、ClearLine Virtual Microphone 驱动包和原生 `clearline-installer-helper.exe`。用户运行这一个 exe 即可安装，不需要安装任何第三方安装器、PowerShell 模块或其他安装前置条件。
 
-先编译原生安装 helper 并验证安装器 payload 是否完整，不调用 Inno Setup：
+先编译原生安装 helper 并验证安装器 payload 是否完整，不生成安装器：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1 -SkipCompile
 ```
 
-安装 Inno Setup 6 后生成安装器。可以通过 winget 安装：
-
-```powershell
-winget install --id JRSoftware.InnoSetup -e
-```
-
-如果 `ISCC.exe` 不在标准安装路径，可以设置环境变量或传入路径：
-
-```powershell
-$env:INNO_SETUP_ISCC="C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1
-
-# 或
-powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1 -ISCCPath "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-```
-
-常规生成命令：
+生成自包含安装器：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\build-installer.ps1
@@ -207,7 +191,25 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 
 该验证会输出文件大小、SHA256、版本信息和 Authenticode 签名状态。开发构建未签名时会显示签名警告，但不会阻止本地测试。
 
-当前 GUI 安装器仍使用现有开发期驱动签名状态。正式公开分发还需要对安装器、主程序和驱动包做生产签名，驱动还需要走 Microsoft 驱动签名流程。
+安装器运行完成后，可以验证已安装状态：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-installed-clearline.ps1
+```
+
+如果要先跳过设备检查，只验证安装目录和注册表：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-installed-clearline.ps1 -SkipDevice
+```
+
+卸载完成后可以验证清理状态：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-uninstalled-clearline.ps1
+```
+
+当前自包含安装器仍使用现有开发期驱动签名状态。正式公开分发还需要对安装器、主程序和驱动包做生产签名，驱动还需要走 Microsoft 驱动签名流程。
 
 检查 Windows Authenticode 签名：
 

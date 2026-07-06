@@ -7,6 +7,13 @@ function Assert-FileExists {
     }
 }
 
+function Assert-FileMissing {
+    param([string]$Path)
+    if (Test-Path -LiteralPath $Path) {
+        throw "Installer path should not exist in native setup mode: $Path"
+    }
+}
+
 function Assert-Contains {
     param(
         [string]$Text,
@@ -32,53 +39,68 @@ function Assert-NotContains {
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $InstallerRoot = Join-Path $RepoRoot "clearline-installer"
 $HelperRoot = Join-Path $RepoRoot "clearline-installer-helper"
-$IssPath = Join-Path $InstallerRoot "ClearLine.iss"
+$SetupRoot = Join-Path $RepoRoot "clearline-setup"
+$LegacyIssPath = Join-Path $InstallerRoot "ClearLine.iss"
 $BuildScript = Join-Path $InstallerRoot "scripts\build-installer.ps1"
 $ArtifactVerifier = Join-Path $InstallerRoot "scripts\verify-installer-artifact.ps1"
+$InstalledVerifier = Join-Path $InstallerRoot "scripts\verify-installed-clearline.ps1"
+$UninstalledVerifier = Join-Path $InstallerRoot "scripts\verify-uninstalled-clearline.ps1"
 $HelperCargo = Join-Path $HelperRoot "Cargo.toml"
 $HelperMain = Join-Path $HelperRoot "src\main.rs"
+$SetupCargo = Join-Path $SetupRoot "Cargo.toml"
+$SetupBuild = Join-Path $SetupRoot "build.rs"
+$SetupMain = Join-Path $SetupRoot "src\main.rs"
 
-foreach ($path in @($IssPath, $BuildScript, $ArtifactVerifier, $HelperCargo, $HelperMain)) {
+Assert-FileMissing -Path $LegacyIssPath
+foreach ($path in @($BuildScript, $ArtifactVerifier, $InstalledVerifier, $UninstalledVerifier, $HelperCargo, $HelperMain, $SetupCargo, $SetupBuild, $SetupMain)) {
     Assert-FileExists -Path $path
-}
-
-$iss = Get-Content -LiteralPath $IssPath -Raw
-foreach ($marker in @(
-    "PrivilegesRequired=admin",
-    "DefaultDirName={autopf}\ClearLine",
-    'Source: "..\dist\ClearLine.exe"',
-    'Source: "..\dist\models\deepfilternet\*"',
-    'Source: "..\clearline-driver\artifacts\package\*"',
-    'Source: "..\target\release\clearline-installer-helper.exe"',
-    "clearline-installer-helper.exe",
-    "install-driver --package",
-    "uninstall-driver",
-    "verify-install --app",
-    "ClearLine Virtual Microphone"
-)) {
-    Assert-Contains -Text $iss -Marker $marker -Label "ClearLine.iss"
-}
-foreach ($marker in @("powershell.exe", "install-driver.ps1", "uninstall-driver.ps1", "verify-install.ps1", 'Source: "..\clearline-driver\scripts\*"')) {
-    Assert-NotContains -Text $iss -Marker $marker -Label "ClearLine.iss"
 }
 
 $build = Get-Content -LiteralPath $BuildScript -Raw
 foreach ($marker in @(
     "cargo build -p clearline-installer-helper --release",
-    "SkipCompile",
-    "ISCC.exe",
-    "Get-Command",
-    "Registry::HKEY_LOCAL_MACHINE",
-    "Registry::HKEY_CURRENT_USER",
-    "winget install --id JRSoftware.InnoSetup -e",
-    "ClearLine.exe",
-    "enc.onnx",
-    "ClearLineVirtualAudio.inf",
-    "clearline-installer-helper.exe"
+    "cargo build -p clearline-setup --release",
+    "CLEARLINE_SETUP_STRICT_PAYLOAD",
+    "ClearLineSetup.exe",
+    "clearline-setup.exe",
+    "verify-installer-artifact.ps1",
+    "SkipCompile"
 )) {
     Assert-Contains -Text $build -Marker $marker -Label "build-installer.ps1"
 }
+foreach ($marker in @("ISCC.exe", "Inno Setup", "winget install --id JRSoftware.InnoSetup -e", "ClearLine.iss")) {
+    Assert-NotContains -Text $build -Marker $marker -Label "build-installer.ps1"
+}
 
+$setupBuildText = Get-Content -LiteralPath $SetupBuild -Raw
+foreach ($marker in @(
+    "include_bytes!",
+    "ClearLine.exe",
+    "dist",
+    "models/deepfilternet",
+    "ClearLineVirtualAudio.inf",
+    "clearline-installer-helper.exe",
+    "CLEARLINE_SETUP_STRICT_PAYLOAD"
+)) {
+    Assert-Contains -Text $setupBuildText -Marker $marker -Label "clearline-setup build.rs"
+}
+
+$setupMainText = Get-Content -LiteralPath $SetupMain -Raw
+foreach ($marker in @(
+    "ProgramFiles",
+    "ShellExecuteW",
+    "runas",
+    "clearline-installer-helper.exe",
+    "install-driver",
+    "verify-install",
+    "uninstall-driver",
+    "UninstallString",
+    "ClearLine Virtual Microphone",
+    "ClearLineSetup.exe"
+)) {
+    Assert-Contains -Text $setupMainText -Marker $marker -Label "clearline-setup main.rs"
+}
+Assert-NotContains -Text $setupMainText -Marker "powershell" -Label "clearline-setup main.rs"
 
 $artifactVerifierText = Get-Content -LiteralPath $ArtifactVerifier -Raw
 foreach ($marker in @(
@@ -89,6 +111,29 @@ foreach ($marker in @(
     "SHA256"
 )) {
     Assert-Contains -Text $artifactVerifierText -Marker $marker -Label "verify-installer-artifact.ps1"
+}
+
+$installedVerifierText = Get-Content -LiteralPath $InstalledVerifier -Raw
+foreach ($marker in @(
+    "ClearLine.exe",
+    "clearline-installer-helper.exe",
+    "verify-install --app",
+    "ClearLine Virtual Microphone",
+    "Get-ItemProperty",
+    "Get-PnpDevice"
+)) {
+    Assert-Contains -Text $installedVerifierText -Marker $marker -Label "verify-installed-clearline.ps1"
+}
+
+$uninstalledVerifierText = Get-Content -LiteralPath $UninstalledVerifier -Raw
+foreach ($marker in @(
+    "ClearLine.exe",
+    "ClearLine Virtual Microphone",
+    "Get-ItemProperty",
+    "Get-PnpDevice",
+    "UninstallString"
+)) {
+    Assert-Contains -Text $uninstalledVerifierText -Marker $marker -Label "verify-uninstalled-clearline.ps1"
 }
 
 $helper = Get-Content -LiteralPath $HelperMain -Raw
@@ -107,4 +152,4 @@ foreach ($marker in @(
 }
 Assert-NotContains -Text $helper -Marker "powershell" -Label "clearline-installer-helper"
 
-Write-Host "ClearLine installer native-helper layout OK"
+Write-Host "ClearLine native self-contained installer layout OK"
