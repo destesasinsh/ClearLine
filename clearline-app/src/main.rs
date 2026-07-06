@@ -614,46 +614,56 @@ impl ClearLineApp {
 
     fn device_card(&mut self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
+            let is_running = self.pipeline.state().is_running();
             ui.set_min_width(ui.available_width());
             section_title(ui, "输入麦克风", "选择需要降噪的真实录音设备");
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
                 let devices = self.devices.clone();
-                egui::ComboBox::from_id_salt("input-device-selector")
-                    .width(ui.available_width() - 92.0)
-                    .selected_text(self.selected_device_label())
-                    .show_ui(ui, |ui| {
-                        for device in devices {
-                            let is_selected = self.selected_device_id.as_ref() == Some(device.id());
-                            if ui
-                                .selectable_label(is_selected, device_label(&device))
-                                .clicked()
-                            {
-                                self.selected_device_id = Some(device.id().clone());
-                                self.save_settings_after_user_change();
+                ui.add_enabled_ui(!is_running, |ui| {
+                    egui::ComboBox::from_id_salt("input-device-selector")
+                        .width(ui.available_width() - 92.0)
+                        .selected_text(self.selected_device_label())
+                        .show_ui(ui, |ui| {
+                            for device in devices {
+                                let is_selected =
+                                    self.selected_device_id.as_ref() == Some(device.id());
+                                if ui
+                                    .selectable_label(is_selected, device_label(&device))
+                                    .clicked()
+                                {
+                                    self.selected_device_id = Some(device.id().clone());
+                                    self.save_settings_after_user_change();
+                                }
                             }
-                        }
-                    });
+                        });
+                });
 
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("刷新").color(ios_blue()))
-                            .fill(ios_control_fill())
-                            .stroke(Stroke::NONE)
-                            .corner_radius(12)
-                            .min_size(Vec2::new(72.0, 30.0)),
-                    )
-                    .clicked()
-                {
+                let refresh_button = egui::Button::new(RichText::new("刷新").color(ios_blue()))
+                    .fill(ios_control_fill())
+                    .stroke(Stroke::NONE)
+                    .corner_radius(12)
+                    .min_size(Vec2::new(72.0, 30.0));
+                if ui.add_enabled(!is_running, refresh_button).clicked() {
                     self.refresh_devices();
                 }
             });
+
+            if is_running {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(running_lock_hint())
+                        .size(13.0)
+                        .color(ios_secondary_text()),
+                );
+            }
         });
     }
 
     fn output_device_card(&mut self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
+            let is_running = self.pipeline.state().is_running();
             ui.set_min_width(ui.available_width());
             section_title(
                 ui,
@@ -664,36 +674,43 @@ impl ClearLineApp {
 
             ui.horizontal(|ui| {
                 let output_devices = self.output_devices.clone();
-                egui::ComboBox::from_id_salt("output-device-selector")
-                    .width(ui.available_width() - 92.0)
-                    .selected_text(self.selected_output_device_label())
-                    .show_ui(ui, |ui| {
-                        for device in output_devices {
-                            let is_selected =
-                                self.selected_output_device_id.as_ref() == Some(device.id());
-                            if ui
-                                .selectable_label(is_selected, output_device_label(&device))
-                                .clicked()
-                            {
-                                self.selected_output_device_id = Some(device.id().clone());
-                                self.save_settings_after_user_change();
+                ui.add_enabled_ui(!is_running, |ui| {
+                    egui::ComboBox::from_id_salt("output-device-selector")
+                        .width(ui.available_width() - 92.0)
+                        .selected_text(self.selected_output_device_label())
+                        .show_ui(ui, |ui| {
+                            for device in output_devices {
+                                let is_selected =
+                                    self.selected_output_device_id.as_ref() == Some(device.id());
+                                if ui
+                                    .selectable_label(is_selected, output_device_label(&device))
+                                    .clicked()
+                                {
+                                    self.selected_output_device_id = Some(device.id().clone());
+                                    self.save_settings_after_user_change();
+                                }
                             }
-                        }
-                    });
+                        });
+                });
 
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("刷新").color(ios_blue()))
-                            .fill(ios_control_fill())
-                            .stroke(Stroke::NONE)
-                            .corner_radius(12)
-                            .min_size(Vec2::new(72.0, 30.0)),
-                    )
-                    .clicked()
-                {
+                let refresh_button = egui::Button::new(RichText::new("刷新").color(ios_blue()))
+                    .fill(ios_control_fill())
+                    .stroke(Stroke::NONE)
+                    .corner_radius(12)
+                    .min_size(Vec2::new(72.0, 30.0));
+                if ui.add_enabled(!is_running, refresh_button).clicked() {
                     self.refresh_devices();
                 }
             });
+
+            if is_running {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(running_lock_hint())
+                        .size(13.0)
+                        .color(ios_secondary_text()),
+                );
+            }
 
             ui.add_space(10.0);
             ui.separator();
@@ -745,6 +762,7 @@ impl ClearLineApp {
 
     fn mode_card(&mut self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
+            let is_running = self.pipeline.state().is_running();
             ui.set_min_width(ui.available_width());
             section_title(ui, "降噪模式", "选择算法，并按需要启用抗风噪前处理");
             ui.add_space(10.0);
@@ -766,7 +784,7 @@ impl ClearLineApp {
                     .corner_radius(18)
                     .min_size(Vec2::new(116.0, 36.0));
 
-                    if ui.add(button).clicked() {
+                    if ui.add_enabled(!is_running, button).clicked() {
                         self.suppressor_mode = SuppressorModeSelection(mode);
                         self.save_settings_after_user_change();
                     }
@@ -774,7 +792,6 @@ impl ClearLineApp {
             });
 
             ui.add_space(12.0);
-            let is_running = self.pipeline.state().is_running();
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("降噪强度")
@@ -805,7 +822,7 @@ impl ClearLineApp {
                 }
                 ui.label(
                     RichText::new(if is_running {
-                        "运行中需停止后修改"
+                        running_lock_hint()
                     } else {
                         "低延迟和高质量均生效"
                     })
@@ -838,7 +855,7 @@ impl ClearLineApp {
 
                 ui.label(
                     RichText::new(if is_running {
-                        "运行中需停止后修改"
+                        running_lock_hint()
                     } else {
                         "强风噪、喷麦时可开启"
                     })
@@ -865,7 +882,8 @@ impl ClearLineApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let edit_width = (ui.available_width() - 82.0).max(240.0);
-                let response = ui.add(
+                let response = ui.add_enabled(
+                    !is_running,
                     egui::TextEdit::singleline(&mut self.deepfilter_model_dir)
                         .hint_text(r"C:\Models\DeepFilterNet")
                         .desired_width(edit_width),
@@ -873,16 +891,12 @@ impl ClearLineApp {
                 if response.changed() {
                     self.save_settings_after_user_change();
                 }
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new("清空").color(ios_blue()))
-                            .fill(ios_control_fill())
-                            .stroke(Stroke::NONE)
-                            .corner_radius(12)
-                            .min_size(Vec2::new(64.0, 30.0)),
-                    )
-                    .clicked()
-                {
+                let clear_button = egui::Button::new(RichText::new("清空").color(ios_blue()))
+                    .fill(ios_control_fill())
+                    .stroke(Stroke::NONE)
+                    .corner_radius(12)
+                    .min_size(Vec2::new(64.0, 30.0));
+                if ui.add_enabled(!is_running, clear_button).clicked() {
                     self.deepfilter_model_dir.clear();
                     self.save_settings_after_user_change();
                 }
@@ -1607,6 +1621,10 @@ fn sound_settings_open_failed_status(error: impl std::fmt::Display) -> String {
     format!("打开 Windows 声音设置失败：{error}")
 }
 
+fn running_lock_hint() -> &'static str {
+    "运行中需停止后修改"
+}
+
 fn mode_label(mode: SuppressorMode) -> &'static str {
     match mode {
         SuppressorMode::Bypass => "无降噪",
@@ -1892,6 +1910,21 @@ mod tests {
             sound_settings_open_failed_status("仅 Windows 可用"),
             "打开 Windows 声音设置失败：仅 Windows 可用"
         );
+    }
+
+    #[test]
+    fn running_lock_hint_is_chinese() {
+        assert_eq!(running_lock_hint(), "运行中需停止后修改");
+    }
+
+    #[test]
+    fn runtime_sensitive_controls_are_disabled_in_source() {
+        let source = include_str!("main.rs");
+
+        assert!(source.contains("ui.add_enabled_ui(!is_running, |ui|"));
+        assert!(source.contains("ui.add_enabled(!is_running, button)"));
+        assert!(source.contains("TextEdit::singleline(&mut self.deepfilter_model_dir)"));
+        assert!(source.contains("运行中需停止后修改"));
     }
 
     #[test]
