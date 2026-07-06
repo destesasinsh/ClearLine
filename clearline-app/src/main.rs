@@ -438,6 +438,7 @@ impl ClearLineApp {
 
         let mode = self.suppressor_mode.value();
         let output_label = self.selected_output_device_label();
+        let model_warning = deepfilter_startup_warning(mode, &self.deepfilter_model_dir);
         let mut config = AudioPipelineConfig::new(device_id, output_device_id, mode)
             .with_suppression_strength(self.suppression_strength)
             .with_wind_noise_reduction(self.wind_noise_reduction_enabled);
@@ -455,7 +456,11 @@ impl ClearLineApp {
         match self.pipeline.start(config) {
             Ok(()) => {
                 self.input_level = self.pipeline.input_level();
-                self.status_message = format!("正在使用{selected_mode_label}输出到 {output_label}");
+                let running_status = format!("正在使用{selected_mode_label}输出到 {output_label}");
+                self.status_message = match model_warning {
+                    Some(warning) => format!("{warning}；{running_status}"),
+                    None => running_status,
+                };
             }
             Err(error) => {
                 self.input_level = 0.0;
@@ -1125,7 +1130,7 @@ fn top_control_switch(
     };
 
     let switch_button = egui::Button::new(
-        RichText::new(top_control_label(is_running))
+        RichText::new(top_control_label(is_running, can_start))
             .size(16.0)
             .strong()
             .color(text_color),
@@ -1140,11 +1145,13 @@ fn top_control_switch(
     }
 }
 
-fn top_control_label(is_running: bool) -> &'static str {
+fn top_control_label(is_running: bool, can_start: bool) -> &'static str {
     if is_running {
         "停止降噪"
-    } else {
+    } else if can_start {
         "开始降噪"
+    } else {
+        "选择设备后开始"
     }
 }
 
@@ -1368,6 +1375,22 @@ fn deepfilter_model_bundle_for_pipeline(path: &str) -> Option<DeepFilterNetModel
     }
 
     DeepFilterNetModelBundle::from_dir(path).ok()
+}
+
+fn deepfilter_startup_warning(mode: SuppressorMode, path: &str) -> Option<String> {
+    if mode != SuppressorMode::HighQuality || path.trim().is_empty() {
+        return None;
+    }
+
+    match deepfilter_model_status(path) {
+        DeepFilterModelUiStatus::Valid | DeepFilterModelUiStatus::NotConfigured => None,
+        DeepFilterModelUiStatus::MissingAsset(filename) => Some(format!(
+            "DeepFilterNet 模型目录无效，已使用内置高质量后端：缺少模型文件 {filename}"
+        )),
+        DeepFilterModelUiStatus::Invalid(message) => Some(format!(
+            "DeepFilterNet 模型目录无效，已使用内置高质量后端：{message}"
+        )),
+    }
 }
 
 fn model_asset_filename(path: &str) -> String {
@@ -2041,8 +2064,37 @@ mod tests {
 
     #[test]
     fn top_control_labels_are_chinese_and_tab_independent() {
-        assert_eq!(top_control_label(false), "开始降噪");
-        assert_eq!(top_control_label(true), "停止降噪");
+        assert_eq!(top_control_label(false, true), "开始降噪");
+        assert_eq!(top_control_label(true, true), "停止降噪");
+    }
+
+    #[test]
+    fn top_control_label_explains_not_ready_state() {
+        assert_eq!(top_control_label(true, true), "停止降噪");
+        assert_eq!(top_control_label(false, true), "开始降噪");
+        assert_eq!(top_control_label(false, false), "选择设备后开始");
+    }
+
+    #[test]
+    fn deepfilter_startup_warning_only_reports_invalid_non_empty_high_quality_path() {
+        assert_eq!(
+            deepfilter_startup_warning(SuppressorMode::LowLatency, "missing"),
+            None
+        );
+        assert_eq!(
+            deepfilter_startup_warning(SuppressorMode::HighQuality, ""),
+            None
+        );
+        assert_eq!(
+            deepfilter_startup_warning(SuppressorMode::HighQuality, "   "),
+            None
+        );
+
+        let warning = deepfilter_startup_warning(SuppressorMode::HighQuality, "missing-model-dir")
+            .expect("invalid non-empty model path should produce a warning");
+
+        assert!(warning.contains("DeepFilterNet 模型目录无效"));
+        assert!(warning.contains("内置高质量后端"));
     }
 
     #[test]
