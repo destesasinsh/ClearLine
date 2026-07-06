@@ -405,6 +405,24 @@ impl ClearLineApp {
         }
     }
 
+    fn save_settings_after_user_change(&mut self) {
+        let Some(store) = self.settings_store.clone() else {
+            return;
+        };
+        let settings = self.persisted_settings_snapshot();
+
+        match store.save(&settings) {
+            Ok(()) => {
+                if !self.pipeline.state().is_running() {
+                    self.status_message = "设置已保存".to_owned();
+                }
+            }
+            Err(error) => {
+                self.status_message = format!("设置保存失败：{error}");
+            }
+        }
+    }
+
     fn start_pipeline(&mut self) {
         let Some(device_id) = self.selected_device_id.clone() else {
             self.pipeline.fail("未选择输入设备");
@@ -595,16 +613,20 @@ impl ClearLineApp {
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
+                let devices = self.devices.clone();
                 egui::ComboBox::from_id_salt("input-device-selector")
                     .width(ui.available_width() - 92.0)
                     .selected_text(self.selected_device_label())
                     .show_ui(ui, |ui| {
-                        for device in &self.devices {
-                            ui.selectable_value(
-                                &mut self.selected_device_id,
-                                Some(device.id().clone()),
-                                device_label(device),
-                            );
+                        for device in devices {
+                            let is_selected = self.selected_device_id.as_ref() == Some(device.id());
+                            if ui
+                                .selectable_label(is_selected, device_label(&device))
+                                .clicked()
+                            {
+                                self.selected_device_id = Some(device.id().clone());
+                                self.save_settings_after_user_change();
+                            }
                         }
                     });
 
@@ -635,16 +657,21 @@ impl ClearLineApp {
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
+                let output_devices = self.output_devices.clone();
                 egui::ComboBox::from_id_salt("output-device-selector")
                     .width(ui.available_width() - 92.0)
                     .selected_text(self.selected_output_device_label())
                     .show_ui(ui, |ui| {
-                        for device in &self.output_devices {
-                            ui.selectable_value(
-                                &mut self.selected_output_device_id,
-                                Some(device.id().clone()),
-                                output_device_label(device),
-                            );
+                        for device in output_devices {
+                            let is_selected =
+                                self.selected_output_device_id.as_ref() == Some(device.id());
+                            if ui
+                                .selectable_label(is_selected, output_device_label(&device))
+                                .clicked()
+                            {
+                                self.selected_output_device_id = Some(device.id().clone());
+                                self.save_settings_after_user_change();
+                            }
                         }
                     });
 
@@ -689,6 +716,7 @@ impl ClearLineApp {
 
                     if ui.add(button).clicked() {
                         self.suppressor_mode = SuppressorModeSelection(mode);
+                        self.save_settings_after_user_change();
                     }
                 }
             });
@@ -720,6 +748,7 @@ impl ClearLineApp {
 
                     if ui.add_enabled(!is_running, button).clicked() {
                         self.suppression_strength = strength;
+                        self.save_settings_after_user_change();
                     }
                 }
                 ui.label(
@@ -752,6 +781,7 @@ impl ClearLineApp {
 
                 if ui.add_enabled(!is_running, button).clicked() {
                     self.wind_noise_reduction_enabled = !self.wind_noise_reduction_enabled;
+                    self.save_settings_after_user_change();
                 }
 
                 ui.label(
@@ -783,11 +813,14 @@ impl ClearLineApp {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let edit_width = (ui.available_width() - 82.0).max(240.0);
-                ui.add(
+                let response = ui.add(
                     egui::TextEdit::singleline(&mut self.deepfilter_model_dir)
                         .hint_text(r"C:\Models\DeepFilterNet")
                         .desired_width(edit_width),
                 );
+                if response.changed() {
+                    self.save_settings_after_user_change();
+                }
                 if ui
                     .add(
                         egui::Button::new(RichText::new("清空").color(ios_blue()))
@@ -799,6 +832,7 @@ impl ClearLineApp {
                     .clicked()
                 {
                     self.deepfilter_model_dir.clear();
+                    self.save_settings_after_user_change();
                 }
             });
             ui.add_space(6.0);
@@ -1723,6 +1757,30 @@ mod tests {
     }
 
     #[test]
+    fn save_settings_writes_current_snapshot() {
+        let path = unique_temp_settings_path("app-save");
+        let store = SettingsStore::from_path(path.clone());
+        let mut app = ClearLineApp::new_with_settings_for_tests(
+            Some(store),
+            None,
+            "正在初始化设备列表".to_owned(),
+            false,
+        );
+        app.devices = vec![AudioInputDevice::new("mic-id", "Saved Mic", true)];
+        app.output_devices = vec![AudioOutputDevice::new("out-id", "Saved Output", true)];
+        app.selected_device_id = Some(DeviceId::new("mic-id"));
+        app.selected_output_device_id = Some(DeviceId::new("out-id"));
+        app.deepfilter_model_dir = r"E:\Dev\模型onnx".to_owned();
+
+        app.save_settings_after_user_change();
+
+        let loaded = SettingsStore::from_path(path).load().unwrap().unwrap();
+        assert_eq!(loaded.input_device_id.as_deref(), Some("mic-id"));
+        assert_eq!(loaded.output_device_id.as_deref(), Some("out-id"));
+        assert_eq!(loaded.deepfilter_model_dir, r"E:\Dev\模型onnx");
+    }
+
+    #[test]
     fn output_device_label_marks_default_device_in_chinese() {
         let device = AudioOutputDevice::new("out-1", "VB-CABLE Input", true);
 
@@ -2090,5 +2148,18 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn unique_temp_settings_path(prefix: &str) -> std::path::PathBuf {
+        let mut path = std::env::temp_dir();
+        path.push(format!(
+            "clearline-app-settings-{prefix}-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        path
     }
 }

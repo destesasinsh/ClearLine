@@ -143,6 +143,7 @@ impl SettingsStore {
         Self { path }
     }
 
+    #[cfg(test)]
     pub fn path(&self) -> &std::path::Path {
         &self.path
     }
@@ -248,6 +249,7 @@ mod tests {
         let path = unique_temp_settings_path("missing");
         let store = SettingsStore::from_path(path.clone());
 
+        assert_eq!(store.path(), path.as_path());
         assert_eq!(store.load().unwrap(), None);
         assert!(!path.exists());
     }
