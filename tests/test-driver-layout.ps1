@@ -14,6 +14,8 @@ $required = @(
     "clearline-driver\scripts\install-wdk-components.ps1",
     "clearline-driver\wdk-desktop.vsconfig",
     "clearline-driver\scripts\build-driver.ps1",
+    "clearline-driver\scripts\sign-driver.ps1",
+    "clearline-driver\scripts\enable-testsigning.ps1",
     "clearline-driver\scripts\install-driver.ps1",
     "clearline-driver\scripts\uninstall-driver.ps1",
     "clearline-driver\scripts\check-device.ps1",

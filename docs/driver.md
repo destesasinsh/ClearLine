@@ -73,6 +73,27 @@ clearline-driver\artifacts\package
 - `KeywordDetectorContosoAdapter.dll`，如果对应项目构建成功
 - `*.cat`，当 `inf2cat.exe` 可用时生成
 
+
+## 开启测试签名模式
+
+安装本地测试签名内核驱动前，需要开启 Windows TESTSIGNING 并重启：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\enable-testsigning.ps1 -Action enable
+```
+
+查看当前状态：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\enable-testsigning.ps1 -Action status
+```
+
+测试结束后可关闭：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\enable-testsigning.ps1 -Action disable
+```
+
 ## 测试签名
 
 开发机需要管理员 PowerShell：
