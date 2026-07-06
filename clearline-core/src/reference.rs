@@ -65,13 +65,20 @@ impl ReferenceFrameBuffer {
 
     pub fn push_interleaved(&mut self, interleaved: &[f32]) {
         let channels = usize::from(self.format.channels().max(1));
+        let mut peak = 0.0f32;
+        let mut saw_frame = false;
         for frame in interleaved.chunks_exact(channels) {
             let mono = frame.iter().copied().sum::<f32>() / channels as f32;
+            peak = peak.max(mono.abs());
+            saw_frame = true;
             if self.samples.len() >= self.capacity_samples {
                 self.samples.pop_front();
                 self.stats.dropped_samples += 1;
             }
             self.samples.push_back(mono);
+        }
+        if saw_frame {
+            self.stats.last_level = peak.min(1.0);
         }
         self.stats.buffered_samples = self.samples.len();
     }
@@ -334,6 +341,17 @@ mod tests {
         buffer.push_interleaved(&[0.25, -0.5]);
         assert!(buffer.pop_mono_frame(&mut frame));
         assert_eq!(buffer.stats().last_level(), 0.5);
+    }
+
+    #[test]
+    fn reference_buffer_reports_level_from_incoming_interleaved_samples() {
+        let format = AudioFrameFormat::new(48_000, 2);
+        let mut buffer = ReferenceFrameBuffer::new(format, 8);
+
+        buffer.push_interleaved(&[0.25, -0.75, 0.2, 0.6]);
+
+        assert_eq!(buffer.stats().last_level(), 0.4);
+        assert_eq!(buffer.stats().buffered_samples(), 2);
     }
 
     #[test]
