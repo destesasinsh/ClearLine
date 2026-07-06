@@ -34,6 +34,8 @@ pub struct PersistedSettings {
     #[serde(default)]
     pub wind_noise_reduction_enabled: bool,
     #[serde(default)]
+    pub echo_cancellation_enabled: bool,
+    #[serde(default)]
     pub deepfilter_model_dir: String,
 }
 
@@ -49,6 +51,7 @@ impl Default for PersistedSettings {
             suppressor_mode: MODE_LOW_LATENCY.to_owned(),
             suppression_strength: STRENGTH_BALANCED.to_owned(),
             wind_noise_reduction_enabled: false,
+            echo_cancellation_enabled: false,
             deepfilter_model_dir: String::new(),
         }
     }
@@ -191,6 +194,7 @@ mod tests {
         assert_eq!(settings.suppressor_mode, "low_latency");
         assert_eq!(settings.suppression_strength, "balanced");
         assert!(!settings.wind_noise_reduction_enabled);
+        assert!(!settings.echo_cancellation_enabled);
         assert!(settings.deepfilter_model_dir.is_empty());
     }
 
@@ -206,6 +210,7 @@ mod tests {
             suppressor_mode: "high_quality".to_owned(),
             suppression_strength: "strong".to_owned(),
             wind_noise_reduction_enabled: true,
+            echo_cancellation_enabled: true,
             deepfilter_model_dir: r"E:\Dev\模型onnx".to_owned(),
         };
 

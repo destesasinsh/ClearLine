@@ -15,7 +15,8 @@ use clearline_core::AudioOutputTarget;
 use clearline_core::{
     AudioFrameFormat, AudioInputDevice, AudioOutputDevice, AudioPipeline, AudioPipelineConfig,
     ClearLineError, CpalDeviceEnumerator, DeepFilterNetModelBundle, DeviceEnumerator, DeviceId,
-    PipelineMetrics, PipelineRuntimeInfo, PipelineState, SuppressionStrength, SuppressorMode,
+    EchoCancellerBackend, PipelineMetrics, PipelineRuntimeInfo, PipelineState, SuppressionStrength,
+    SuppressorMode,
 };
 use eframe::egui;
 use egui::{Color32, FontData, FontDefinitions, FontFamily, RichText, Stroke, Vec2};
@@ -65,6 +66,7 @@ struct ClearLineApp {
     suppressor_mode: SuppressorModeSelection,
     suppression_strength: SuppressionStrength,
     wind_noise_reduction_enabled: bool,
+    echo_cancellation_enabled: bool,
     selected_tab: AppTab,
     pipeline: AudioPipeline,
     input_level: f32,
@@ -213,6 +215,7 @@ impl ClearLineApp {
             suppressor_mode: SuppressorModeSelection(default_suppressor_mode()),
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
+            echo_cancellation_enabled: false,
             selected_tab: default_app_tab(),
             pipeline: AudioPipeline::new(),
             input_level: 0.0,
@@ -326,6 +329,7 @@ impl ClearLineApp {
         self.suppression_strength =
             suppression_strength_from_setting(&settings.suppression_strength);
         self.wind_noise_reduction_enabled = settings.wind_noise_reduction_enabled;
+        self.echo_cancellation_enabled = settings.echo_cancellation_enabled;
 
         self.selected_device_id = resolve_input_device_from_settings(
             settings.input_device_id.as_deref(),
@@ -376,6 +380,7 @@ impl ClearLineApp {
             suppression_strength: suppression_strength_to_setting(self.suppression_strength)
                 .to_owned(),
             wind_noise_reduction_enabled: self.wind_noise_reduction_enabled,
+            echo_cancellation_enabled: self.echo_cancellation_enabled,
             deepfilter_model_dir: String::new(),
         }
     }
@@ -410,7 +415,8 @@ impl ClearLineApp {
         let model_warning = deepfilter_startup_warning(mode, &model_status);
         let mut config = AudioPipelineConfig::for_virtual_microphone(device_id, mode)
             .with_suppression_strength(self.suppression_strength)
-            .with_wind_noise_reduction(self.wind_noise_reduction_enabled);
+            .with_wind_noise_reduction(self.wind_noise_reduction_enabled)
+            .with_echo_cancellation(self.echo_cancellation_enabled);
         if mode == SuppressorMode::HighQuality {
             if let Some(bundle) = deepfilter_model_bundle_for_pipeline() {
                 config = config.with_deepfilternet_model_bundle(bundle);
@@ -772,6 +778,35 @@ impl ClearLineApp {
                         .color(ios_secondary_text()),
                 );
             });
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let selected = self.echo_cancellation_enabled;
+                let button = egui::Button::new(
+                    RichText::new(echo_cancellation_config_label(selected))
+                        .size(14.0)
+                        .color(if selected { Color32::WHITE } else { ios_text() }),
+                )
+                .fill(if selected {
+                    Color32::from_rgb(52, 199, 89)
+                } else {
+                    ios_control_fill()
+                })
+                .stroke(Stroke::NONE)
+                .corner_radius(18)
+                .min_size(Vec2::new(132.0, 36.0));
+
+                if ui.add_enabled(!is_running, button).clicked() {
+                    self.echo_cancellation_enabled = !self.echo_cancellation_enabled;
+                    self.save_settings_after_user_change();
+                }
+
+                ui.label(
+                    RichText::new("使用系统默认播放设备作为参考")
+                        .size(13.0)
+                        .color(ios_secondary_text()),
+                );
+            });
         });
     }
 
@@ -840,6 +875,12 @@ impl ClearLineApp {
             info_row(ui, "强度", suppression_strength_label(runtime_info));
             ui.add_space(6.0);
             info_row(ui, "抗风噪", wind_reduction_runtime_label(runtime_info));
+            ui.add_space(6.0);
+            info_row(
+                ui,
+                echo_cancellation_title(),
+                echo_cancellation_runtime_label(runtime_info),
+            );
             ui.add_space(6.0);
             info_row(
                 ui,
@@ -1213,6 +1254,29 @@ fn wind_reduction_runtime_label(runtime_info: Option<&PipelineRuntimeInfo>) -> S
             }
         })
         .unwrap_or_else(|| "未连接音频流".to_owned())
+}
+
+fn echo_cancellation_title() -> &'static str {
+    "回音消除"
+}
+
+fn echo_cancellation_config_label(enabled: bool) -> &'static str {
+    if enabled {
+        "回音消除：开启"
+    } else {
+        "回音消除：关闭"
+    }
+}
+
+fn echo_cancellation_runtime_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
+    let Some(info) = runtime_info else {
+        return "未连接音频流".to_owned();
+    };
+
+    match info.echo_cancellation().backend() {
+        EchoCancellerBackend::Disabled => "未启用".to_owned(),
+        EchoCancellerBackend::Aec3 => "已启用（AEC3）".to_owned(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1683,6 +1747,7 @@ mod tests {
         app.suppressor_mode = SuppressorModeSelection(SuppressorMode::HighQuality);
         app.suppression_strength = clearline_core::SuppressionStrength::Strong;
         app.wind_noise_reduction_enabled = true;
+        app.echo_cancellation_enabled = true;
 
         let settings = app.persisted_settings_snapshot();
 
@@ -1693,6 +1758,7 @@ mod tests {
         assert_eq!(settings.suppressor_mode, settings::MODE_HIGH_QUALITY);
         assert_eq!(settings.suppression_strength, settings::STRENGTH_STRONG);
         assert!(settings.wind_noise_reduction_enabled);
+        assert!(settings.echo_cancellation_enabled);
         assert!(
             settings.deepfilter_model_dir.is_empty(),
             "DeepFilterNet 模型目录由安装包提供，不再保存 UI 手填路径"
@@ -1718,6 +1784,7 @@ mod tests {
             suppressor_mode: settings::MODE_HIGH_QUALITY.to_owned(),
             suppression_strength: settings::STRENGTH_GENTLE.to_owned(),
             wind_noise_reduction_enabled: true,
+            echo_cancellation_enabled: true,
             deepfilter_model_dir: r"E:\Dev\模型onnx".to_owned(),
             ..PersistedSettings::default()
         });
@@ -1738,6 +1805,7 @@ mod tests {
             clearline_core::SuppressionStrength::Gentle
         );
         assert!(app.wind_noise_reduction_enabled);
+        assert!(app.echo_cancellation_enabled);
         assert!(app.pending_settings.is_none());
     }
 
@@ -1891,6 +1959,13 @@ mod tests {
     }
 
     #[test]
+    fn app_start_source_passes_echo_cancellation_to_pipeline() {
+        let source = include_str!("main.rs");
+
+        assert!(source.contains(".with_echo_cancellation(self.echo_cancellation_enabled)"));
+    }
+
+    #[test]
     fn top_header_and_tabs_are_outside_scroll_area() {
         let source = include_str!("main.rs");
         let header_pos = source.find("self.header(ui);").expect("header call exists");
@@ -2017,6 +2092,39 @@ mod tests {
         );
         assert_eq!(frame_size_label(Some(&info)), "480 samples");
         assert_eq!(noise_suppression_status_label(None), "未连接音频流");
+    }
+
+    #[test]
+    fn echo_cancellation_labels_are_chinese() {
+        let input_format = clearline_core::AudioFrameFormat::new(48_000, 1);
+        let disabled = PipelineRuntimeInfo::new(
+            input_format,
+            clearline_core::AudioFrameFormat::new(48_000, 2),
+            clearline_core::SuppressorRuntimeInfo::new(
+                SuppressorMode::LowLatency,
+                "nnnoiseless-rnnoise",
+                480,
+                true,
+            ),
+            AudioOutputTarget::AudioDevice(DeviceId::new("out-1")),
+        );
+        let enabled =
+            disabled
+                .clone()
+                .with_echo_cancellation(clearline_core::EchoCancellerRuntimeInfo::new(
+                    clearline_core::EchoCancellerBackend::Aec3,
+                    input_format,
+                ));
+
+        assert_eq!(echo_cancellation_title(), "回音消除");
+        assert_eq!(echo_cancellation_config_label(true), "回音消除：开启");
+        assert_eq!(echo_cancellation_config_label(false), "回音消除：关闭");
+        assert_eq!(echo_cancellation_runtime_label(None), "未连接音频流");
+        assert_eq!(echo_cancellation_runtime_label(Some(&disabled)), "未启用");
+        assert_eq!(
+            echo_cancellation_runtime_label(Some(&enabled)),
+            "已启用（AEC3）"
+        );
     }
 
     #[test]
@@ -2338,8 +2446,19 @@ mod tests {
         let manifest = include_str!("../Cargo.toml");
 
         assert!(
-            manifest.contains("default = [\"deepfilternet\"]"),
+            manifest.contains("default = [\"deepfilternet\", \"aec\"]"),
             "默认 exe 应包含 DeepFilterNet 后端，避免 UI 配置后仍只能使用 adaptive 后端"
+        );
+    }
+
+    #[test]
+    fn app_default_features_enable_aec_backend() {
+        let manifest = include_str!("../Cargo.toml");
+
+        assert!(manifest.contains("aec = [\"clearline-core/aec\"]"));
+        assert!(
+            manifest.contains("default = [\"deepfilternet\", \"aec\"]"),
+            "默认 exe 应包含 AEC3 后端，避免开启回音消除后仍回退为未启用"
         );
     }
 
