@@ -56,7 +56,7 @@ function Invoke-SigntoolSign {
         [string]$FailureKind
     )
 
-    $signtoolArgs = @("sign", "/v", "/fd", "SHA256")
+    $signtoolArgs = @("sign", "/v", "/fd", "SHA256", "/ph")
     if ($CurrentUserOnly) {
         $signtoolArgs += @("/s", "My")
     } else {

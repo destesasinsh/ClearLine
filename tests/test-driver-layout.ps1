@@ -81,7 +81,8 @@ $signChecks = @(
     "Signing package binaries",
     "Get-AuthenticodeSignature",
     "signtool failed for `$FailureKind",
-    "FailureKind `"binary`""
+    "FailureKind `"binary`"",
+    "`"/ph`""
 )
 foreach ($needle in $signChecks) {
     if (-not $signScript.Contains($needle)) {
