@@ -142,7 +142,14 @@ foreach ($marker in @(
     "VBCABLE_Driver_Pack45.zip",
     "extract_vb_cable_package",
     "install-vbcable",
+    "uninstall-vbcable",
+    "save-default-audio",
+    "restore-default-audio",
     "--require-vb-cable",
+    "--remove-vb-cable",
+    "--keep-vb-cable",
+    "ask_remove_vb_cable_on_uninstall",
+    "restore_default_audio_after_vb_cable_install",
     "VB_CABLE_VERIFY_RETRY_COUNT",
     "wait_for_vb_cable_endpoints",
     "Waiting for VB-CABLE endpoints",
@@ -197,18 +204,27 @@ $uninstalledVerifierText = Get-Content -LiteralPath $UninstalledVerifier -Raw
 foreach ($marker in @(
     "ClearLine.exe",
     "Get-ItemProperty",
-    "UninstallString"
+    "UninstallString",
+    "ExpectVbCableRemoved",
+    "ExpectVbCablePresent",
+    "Get-VbCableDevices",
+    "Get-PnpDevice",
+    "CABLE Output",
+    "CABLE In"
 )) {
     Assert-Contains -Text $uninstalledVerifierText -Marker $marker -Label "verify-uninstalled-clearline.ps1"
 }
 Assert-NotContains -Text $uninstalledVerifierText -Marker "ClearLine Virtual Microphone" -Label "verify-uninstalled-clearline.ps1"
-Assert-NotContains -Text $uninstalledVerifierText -Marker "Get-PnpDevice" -Label "verify-uninstalled-clearline.ps1"
 
 $helper = Get-Content -LiteralPath $HelperMain -Raw
 foreach ($marker in @(
     "install-driver",
     "uninstall-driver",
     "install-vbcable",
+    "uninstall-vbcable",
+    "save-default-audio",
+    "restore-default-audio",
+    "set-default-vbcable-mic",
     "verify-install",
     "verify-vb-cable",
     "CABLE Input",

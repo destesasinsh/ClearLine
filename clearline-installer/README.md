@@ -16,12 +16,13 @@ Current backend: `vb-cable`.
 - VB-CABLE is donationware and users may support/license it through VB-Audio.
 - ClearLine outputs to the VB-CABLE render endpoint, shown as `CABLE Input` or `CABLE In 16 Ch` depending on the official VB-CABLE package version.
 - User applications should select `CABLE Output` as the microphone.
+- Setup saves the current Windows default render/capture endpoints before VB-CABLE installation and restores them afterwards so Windows does not silently leave VB-CABLE as the default speaker or microphone.
 
 At install time, `ClearLineSetup.exe` elevates with UAC when needed, extracts the embedded payload to `%ProgramFiles%\ClearLine`, registers uninstall information, creates a Start Menu entry, extracts the official VB-CABLE zip without modifying its `.inf`, `.sys`, or `.cat` files, and calls the native helper to create/bind one `VBAudioVACWDM` root-enumerated VB-CABLE device when `CABLE Input` / `CABLE Output` are not already present.
 
 The single-device rule applies to the root-enumerated VB-CABLE driver devnode. Windows still exposes render/capture `AudioEndpoint` entries for that one devnode; those `SWD\MMDEVAPI` endpoints are expected and are not additional ClearLine-created root devices.
 
-At uninstall time, the installed setup exe removes registry/shortcut entries and deletes the install directory. VB-CABLE is left installed by default because it is a shared virtual audio component.
+At uninstall time, the installed setup exe removes registry/shortcut entries and deletes the install directory. GUI uninstall asks whether to remove VB-CABLE too. Quiet uninstall keeps VB-CABLE unless `--remove-vb-cable` is passed.
 
 ## Validate payload without building the installer
 
@@ -81,6 +82,18 @@ After uninstalling, verify cleanup:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-uninstalled-clearline.ps1
+```
+
+Quiet uninstall variants:
+
+```powershell
+# Keep VB-CABLE, the default quiet-uninstall behavior.
+"C:\Program Files\ClearLine\installer\ClearLineSetup.exe" --uninstall --quiet --keep-vb-cable
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-uninstalled-clearline.ps1 -ExpectVbCablePresent
+
+# Remove VB-CABLE too.
+"C:\Program Files\ClearLine\installer\ClearLineSetup.exe" --uninstall --quiet --remove-vb-cable
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-uninstalled-clearline.ps1 -ExpectVbCableRemoved
 ```
 
 ## Notes

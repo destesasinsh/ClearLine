@@ -1,4 +1,6 @@
 use std::env;
+#[cfg(windows)]
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Result};
@@ -25,6 +27,14 @@ enum CommandLine {
     InstallVbCable {
         package: PathBuf,
     },
+    UninstallVbCable,
+    SaveDefaultAudio {
+        path: PathBuf,
+    },
+    RestoreDefaultAudio {
+        path: PathBuf,
+    },
+    SetDefaultVbCableMic,
     VerifyInstall {
         app: PathBuf,
         require_device: bool,
@@ -39,6 +49,10 @@ fn main() -> Result<()> {
         CommandLine::InstallDriver { package } => install_driver(&package),
         CommandLine::UninstallDriver => uninstall_driver(),
         CommandLine::InstallVbCable { package } => install_vb_cable(&package),
+        CommandLine::UninstallVbCable => uninstall_vb_cable(),
+        CommandLine::SaveDefaultAudio { path } => save_default_audio(&path),
+        CommandLine::RestoreDefaultAudio { path } => restore_default_audio(&path),
+        CommandLine::SetDefaultVbCableMic => set_default_vb_cable_mic(),
         CommandLine::VerifyInstall {
             app,
             require_device,
@@ -91,6 +105,47 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<CommandLine> {
                     .ok_or_else(|| anyhow!("install-vbcable requires --package\n{}", usage()))?,
             })
         }
+        "uninstall-vbcable" => {
+            if let Some(extra) = args.next() {
+                bail!("unknown uninstall-vbcable argument: {extra}\n{}", usage());
+            }
+            Ok(CommandLine::UninstallVbCable)
+        }
+        "save-default-audio" => {
+            let mut path = None;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--path" => path = Some(PathBuf::from(expect_value(&mut args, "--path")?)),
+                    _ => bail!("unknown save-default-audio argument: {arg}\n{}", usage()),
+                }
+            }
+            Ok(CommandLine::SaveDefaultAudio {
+                path: path
+                    .ok_or_else(|| anyhow!("save-default-audio requires --path\n{}", usage()))?,
+            })
+        }
+        "restore-default-audio" => {
+            let mut path = None;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--path" => path = Some(PathBuf::from(expect_value(&mut args, "--path")?)),
+                    _ => bail!("unknown restore-default-audio argument: {arg}\n{}", usage()),
+                }
+            }
+            Ok(CommandLine::RestoreDefaultAudio {
+                path: path
+                    .ok_or_else(|| anyhow!("restore-default-audio requires --path\n{}", usage()))?,
+            })
+        }
+        "set-default-vbcable-mic" => {
+            if let Some(extra) = args.next() {
+                bail!(
+                    "unknown set-default-vbcable-mic argument: {extra}\n{}",
+                    usage()
+                );
+            }
+            Ok(CommandLine::SetDefaultVbCableMic)
+        }
         "verify-install" => {
             let mut app = None;
             let mut require_device = false;
@@ -126,7 +181,7 @@ fn expect_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<S
 }
 
 fn usage() -> &'static str {
-    "usage:\n  clearline-installer-helper install-driver --package <driver-package-dir>\n  clearline-installer-helper uninstall-driver\n  clearline-installer-helper install-vbcable --package <official-vb-cable-dir>\n  clearline-installer-helper verify-install --app <install-dir> [--require-device] [--require-vb-cable]\n  clearline-installer-helper verify-vb-cable"
+    "usage:\n  clearline-installer-helper install-driver --package <driver-package-dir>\n  clearline-installer-helper uninstall-driver\n  clearline-installer-helper install-vbcable --package <official-vb-cable-dir>\n  clearline-installer-helper uninstall-vbcable\n  clearline-installer-helper save-default-audio --path <snapshot-file>\n  clearline-installer-helper restore-default-audio --path <snapshot-file>\n  clearline-installer-helper set-default-vbcable-mic\n  clearline-installer-helper verify-install --app <install-dir> [--require-device] [--require-vb-cable]\n  clearline-installer-helper verify-vb-cable"
 }
 
 fn require_file(path: impl AsRef<Path>) -> Result<()> {
@@ -297,10 +352,72 @@ fn install_vb_cable(package: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn uninstall_vb_cable() -> Result<()> {
+    println!("Uninstalling basic VB-Audio VB-CABLE.");
+    for instance in vb_cable_root_instances()? {
+        println!("Removing VB-CABLE root device {instance}");
+        let _ = run_status(
+            "pnputil",
+            ["/remove-device", instance.as_str(), "/subtree", "/force"],
+        );
+    }
+    delete_vb_cable_driver_packages()?;
+    run_checked("pnputil", ["/scan-devices"])?;
+    println!("Uninstalled basic VB-Audio VB-CABLE when present.");
+    Ok(())
+}
+
+#[cfg(windows)]
+fn save_default_audio(path: &Path) -> Result<()> {
+    let snapshot = audio_defaults::capture_snapshot()?;
+    snapshot.save(path)?;
+    println!("Saved default audio device snapshot: {}", path.display());
+    Ok(())
+}
+
+#[cfg(windows)]
+fn restore_default_audio(path: &Path) -> Result<()> {
+    let snapshot = audio_defaults::DefaultAudioSnapshot::load(path)?;
+    audio_defaults::restore_snapshot(&snapshot)?;
+    println!(
+        "Restored default audio devices from snapshot: {}",
+        path.display()
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+fn set_default_vb_cable_mic() -> Result<()> {
+    audio_defaults::set_default_capture_endpoint_by_name("CABLE Output")?;
+    println!("Set CABLE Output as default recording and communications device.");
+    Ok(())
+}
+
 #[cfg(not(windows))]
 fn install_vb_cable(package: &Path) -> Result<()> {
     validate_vb_cable_package(package)?;
     bail!("install-vbcable is only supported on Windows")
+}
+
+#[cfg(not(windows))]
+fn uninstall_vb_cable() -> Result<()> {
+    bail!("uninstall-vbcable is only supported on Windows")
+}
+
+#[cfg(not(windows))]
+fn save_default_audio(_path: &Path) -> Result<()> {
+    bail!("save-default-audio is only supported on Windows")
+}
+
+#[cfg(not(windows))]
+fn restore_default_audio(_path: &Path) -> Result<()> {
+    bail!("restore-default-audio is only supported on Windows")
+}
+
+#[cfg(not(windows))]
+fn set_default_vb_cable_mic() -> Result<()> {
+    bail!("set-default-vbcable-mic is only supported on Windows")
 }
 
 #[cfg(not(windows))]
@@ -524,6 +641,53 @@ fn delete_existing_driver_packages() -> Result<()> {
 }
 
 #[cfg(windows)]
+fn delete_vb_cable_driver_packages() -> Result<()> {
+    let windir = env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let inf_dir = windir.join("INF");
+    if !inf_dir.is_dir() {
+        return Ok(());
+    }
+
+    for entry in
+        std::fs::read_dir(&inf_dir).map_err(|err| anyhow!("read {}: {err}", inf_dir.display()))?
+    {
+        let entry = entry?;
+        let path = entry.path();
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !file_name.to_ascii_lowercase().starts_with("oem") || !file_name.ends_with(".inf") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let lower = text.to_ascii_lowercase();
+        let is_basic_vb_cable = lower.contains("vb-audio virtual cable")
+            || lower.contains("vbaudiovacwdm")
+            || lower.contains("vbmmecable64_win10")
+            || lower.contains("vbaudio_cable64_win10");
+        let is_ab_cd = lower.contains("cable-a")
+            || lower.contains("cable-b")
+            || lower.contains("cable-c")
+            || lower.contains("cable-d")
+            || lower.contains("vbaudiocablea")
+            || lower.contains("vbaudiocableb")
+            || lower.contains("vbaudiocablec")
+            || lower.contains("vbaudiocabled");
+        if is_basic_vb_cable && !is_ab_cd {
+            let _ = run_status(
+                "pnputil",
+                ["/delete-driver", file_name, "/uninstall", "/force"],
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn run_checked<I, S>(program: &str, args: I) -> Result<()>
 where
     I: IntoIterator<Item = S>,
@@ -725,6 +889,376 @@ fn to_multi_sz<'a>(values: impl IntoIterator<Item = &'a str>) -> Vec<u16> {
     result
 }
 
+#[cfg(windows)]
+mod audio_defaults {
+    use super::*;
+    use std::ffi::c_void;
+
+    use windows::core::{Interface, GUID, HRESULT, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::{PROPERTYKEY, S_OK};
+    use windows::Win32::Media::Audio::{
+        eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDevice,
+        IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
+    };
+    use windows::Win32::System::Com::StructuredStorage::{
+        PropVariantClear, PropVariantToStringAlloc,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
+        COINIT_APARTMENTTHREADED, STGM_READ,
+    };
+
+    const CLSID_POLICY_CONFIG_CLIENT: GUID =
+        GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+        pid: 14,
+    };
+
+    windows::core::imp::define_interface!(
+        IPolicyConfig,
+        IPolicyConfig_Vtbl,
+        0xf8679f50_850a_41cf_9c72_430f290290c8
+    );
+    windows::core::imp::interface_hierarchy!(IPolicyConfig, windows::core::IUnknown);
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    pub struct IPolicyConfig_Vtbl {
+        pub base__: windows::core::IUnknown_Vtbl,
+        pub GetMixFormat:
+            unsafe extern "system" fn(*mut c_void, PCWSTR, *mut *mut c_void) -> HRESULT,
+        pub GetDeviceFormat:
+            unsafe extern "system" fn(*mut c_void, PCWSTR, i32, *mut *mut c_void) -> HRESULT,
+        pub ResetDeviceFormat: unsafe extern "system" fn(*mut c_void, PCWSTR) -> HRESULT,
+        pub SetDeviceFormat:
+            unsafe extern "system" fn(*mut c_void, PCWSTR, *const c_void, *const c_void) -> HRESULT,
+        pub GetProcessingPeriod:
+            unsafe extern "system" fn(*mut c_void, PCWSTR, i32, *mut i64, *mut i64) -> HRESULT,
+        pub SetProcessingPeriod:
+            unsafe extern "system" fn(*mut c_void, PCWSTR, *const i64) -> HRESULT,
+        pub GetShareMode: unsafe extern "system" fn(*mut c_void, PCWSTR, *mut c_void) -> HRESULT,
+        pub SetShareMode: unsafe extern "system" fn(*mut c_void, PCWSTR, *const c_void) -> HRESULT,
+        pub GetPropertyValue: unsafe extern "system" fn(
+            *mut c_void,
+            PCWSTR,
+            *const PROPERTYKEY,
+            *mut c_void,
+        ) -> HRESULT,
+        pub SetPropertyValue: unsafe extern "system" fn(
+            *mut c_void,
+            PCWSTR,
+            *const PROPERTYKEY,
+            *const c_void,
+        ) -> HRESULT,
+        pub SetDefaultEndpoint: unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT,
+        pub SetEndpointVisibility: unsafe extern "system" fn(*mut c_void, PCWSTR, i32) -> HRESULT,
+    }
+
+    impl IPolicyConfig {
+        unsafe fn set_default_endpoint(&self, device_id: &str, role: ERole) -> Result<()> {
+            let wide = super::to_wide(device_id);
+            let result = (Interface::vtable(self).SetDefaultEndpoint)(
+                Interface::as_raw(self),
+                PCWSTR(wide.as_ptr()),
+                role,
+            );
+            if result == S_OK {
+                Ok(())
+            } else {
+                Err(anyhow!(
+                    "IPolicyConfig::SetDefaultEndpoint failed for role {:?}: 0x{:08x}",
+                    role,
+                    result.0 as u32
+                ))
+            }
+        }
+    }
+
+    struct ComApartment;
+
+    impl ComApartment {
+        fn new() -> Result<Self> {
+            unsafe {
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+                    .ok()
+                    .map_err(|err| anyhow!("CoInitializeEx failed: {err}"))?;
+            }
+            Ok(Self)
+        }
+    }
+
+    impl Drop for ComApartment {
+        fn drop(&mut self) {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct DefaultAudioSnapshot {
+        render_console: Option<String>,
+        render_multimedia: Option<String>,
+        render_communications: Option<String>,
+        capture_console: Option<String>,
+        capture_multimedia: Option<String>,
+        capture_communications: Option<String>,
+    }
+
+    impl DefaultAudioSnapshot {
+        pub fn save(&self, path: &Path) -> Result<()> {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, self.to_text())
+                .map_err(|err| anyhow!("write {}: {err}", path.display()))
+        }
+
+        pub fn load(path: &Path) -> Result<Self> {
+            let text = fs::read_to_string(path)
+                .map_err(|err| anyhow!("read {}: {err}", path.display()))?;
+            Self::from_text(&text)
+        }
+
+        fn to_text(&self) -> String {
+            [
+                ("render_console", self.render_console.as_deref()),
+                ("render_multimedia", self.render_multimedia.as_deref()),
+                (
+                    "render_communications",
+                    self.render_communications.as_deref(),
+                ),
+                ("capture_console", self.capture_console.as_deref()),
+                ("capture_multimedia", self.capture_multimedia.as_deref()),
+                (
+                    "capture_communications",
+                    self.capture_communications.as_deref(),
+                ),
+            ]
+            .into_iter()
+            .map(|(key, value)| format!("{key}={}", value.unwrap_or("")))
+            .collect::<Vec<_>>()
+            .join("\n")
+        }
+
+        fn from_text(text: &str) -> Result<Self> {
+            let value = |key: &str| -> Option<String> {
+                text.lines().find_map(|line| {
+                    let (line_key, line_value) = line.split_once('=')?;
+                    (line_key == key && !line_value.is_empty()).then(|| line_value.to_owned())
+                })
+            };
+            Ok(Self {
+                render_console: value("render_console"),
+                render_multimedia: value("render_multimedia"),
+                render_communications: value("render_communications"),
+                capture_console: value("capture_console"),
+                capture_multimedia: value("capture_multimedia"),
+                capture_communications: value("capture_communications"),
+            })
+        }
+    }
+
+    pub fn capture_snapshot() -> Result<DefaultAudioSnapshot> {
+        let _com = ComApartment::new()?;
+        let enumerator = device_enumerator()?;
+        Ok(DefaultAudioSnapshot {
+            render_console: default_endpoint_id(&enumerator, eRender, eConsole),
+            render_multimedia: default_endpoint_id(&enumerator, eRender, eMultimedia),
+            render_communications: default_endpoint_id(&enumerator, eRender, eCommunications),
+            capture_console: default_endpoint_id(&enumerator, eCapture, eConsole),
+            capture_multimedia: default_endpoint_id(&enumerator, eCapture, eMultimedia),
+            capture_communications: default_endpoint_id(&enumerator, eCapture, eCommunications),
+        })
+    }
+
+    pub fn restore_snapshot(snapshot: &DefaultAudioSnapshot) -> Result<()> {
+        let _com = ComApartment::new()?;
+        let policy = policy_config()?;
+        restore_role(&policy, snapshot.render_console.as_deref(), eConsole)?;
+        restore_role(&policy, snapshot.render_multimedia.as_deref(), eMultimedia)?;
+        restore_role(
+            &policy,
+            snapshot.render_communications.as_deref(),
+            eCommunications,
+        )?;
+        restore_role(&policy, snapshot.capture_console.as_deref(), eConsole)?;
+        restore_role(&policy, snapshot.capture_multimedia.as_deref(), eMultimedia)?;
+        restore_role(
+            &policy,
+            snapshot.capture_communications.as_deref(),
+            eCommunications,
+        )?;
+        Ok(())
+    }
+
+    pub fn set_default_capture_endpoint_by_name(name_fragment: &str) -> Result<()> {
+        let _com = ComApartment::new()?;
+        let enumerator = device_enumerator()?;
+        let endpoint = find_endpoint_by_name(&enumerator, eCapture, name_fragment)?;
+        let policy = policy_config()?;
+        unsafe {
+            policy.set_default_endpoint(&endpoint.id, eConsole)?;
+            policy.set_default_endpoint(&endpoint.id, eMultimedia)?;
+            policy.set_default_endpoint(&endpoint.id, eCommunications)?;
+        }
+        Ok(())
+    }
+
+    fn restore_role(policy: &IPolicyConfig, device_id: Option<&str>, role: ERole) -> Result<()> {
+        if let Some(device_id) = device_id {
+            unsafe {
+                policy.set_default_endpoint(device_id, role)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn device_enumerator() -> Result<IMMDeviceEnumerator> {
+        unsafe {
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(|err| anyhow!("CoCreateInstance(MMDeviceEnumerator) failed: {err}"))
+        }
+    }
+
+    fn policy_config() -> Result<IPolicyConfig> {
+        unsafe {
+            CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)
+                .map_err(|err| anyhow!("CoCreateInstance(PolicyConfigClient) failed: {err}"))
+        }
+    }
+
+    fn default_endpoint_id(
+        enumerator: &IMMDeviceEnumerator,
+        dataflow: EDataFlow,
+        role: ERole,
+    ) -> Option<String> {
+        unsafe {
+            let device = enumerator.GetDefaultAudioEndpoint(dataflow, role).ok()?;
+            device_id(&device).ok()
+        }
+    }
+
+    struct EndpointInfo {
+        id: String,
+        name: String,
+    }
+
+    fn find_endpoint_by_name(
+        enumerator: &IMMDeviceEnumerator,
+        dataflow: EDataFlow,
+        name_fragment: &str,
+    ) -> Result<EndpointInfo> {
+        let endpoints = active_endpoints(enumerator, dataflow)?;
+        let normalized_fragment = name_fragment.to_ascii_lowercase();
+        endpoints
+            .into_iter()
+            .find(|endpoint| {
+                endpoint
+                    .name
+                    .to_ascii_lowercase()
+                    .contains(&normalized_fragment)
+            })
+            .ok_or_else(|| anyhow!("audio endpoint containing '{name_fragment}' was not found"))
+    }
+
+    fn active_endpoints(
+        enumerator: &IMMDeviceEnumerator,
+        dataflow: EDataFlow,
+    ) -> Result<Vec<EndpointInfo>> {
+        let collection = unsafe {
+            enumerator
+                .EnumAudioEndpoints(dataflow, DEVICE_STATE_ACTIVE)
+                .map_err(|err| anyhow!("EnumAudioEndpoints failed: {err}"))?
+        };
+        let count = unsafe {
+            collection
+                .GetCount()
+                .map_err(|err| anyhow!("IMMDeviceCollection::GetCount failed: {err}"))?
+        };
+        let mut endpoints = Vec::new();
+        for index in 0..count {
+            let device = unsafe {
+                collection
+                    .Item(index)
+                    .map_err(|err| anyhow!("IMMDeviceCollection::Item({index}) failed: {err}"))?
+            };
+            let id = device_id(&device)?;
+            let name = friendly_name(&device).unwrap_or_else(|_| id.clone());
+            endpoints.push(EndpointInfo { id, name });
+        }
+        Ok(endpoints)
+    }
+
+    fn device_id(device: &IMMDevice) -> Result<String> {
+        let id = unsafe {
+            device
+                .GetId()
+                .map_err(|err| anyhow!("IMMDevice::GetId failed: {err}"))?
+        };
+        let text = pwstr_to_string(id);
+        unsafe {
+            CoTaskMemFree(Some(id.0 as *const c_void));
+        }
+        Ok(text)
+    }
+
+    fn friendly_name(device: &IMMDevice) -> Result<String> {
+        let store = unsafe {
+            device
+                .OpenPropertyStore(STGM_READ)
+                .map_err(|err| anyhow!("OpenPropertyStore failed: {err}"))?
+        };
+        let mut value = unsafe {
+            store.GetValue(&PKEY_DEVICE_FRIENDLY_NAME).map_err(|err| {
+                anyhow!("IPropertyStore::GetValue(PKEY_Device_FriendlyName) failed: {err}")
+            })?
+        };
+        let text_ptr = unsafe {
+            PropVariantToStringAlloc(&value)
+                .map_err(|err| anyhow!("PropVariantToStringAlloc failed: {err}"))?
+        };
+        let text = pwstr_to_string(text_ptr);
+        unsafe {
+            CoTaskMemFree(Some(text_ptr.0 as *const c_void));
+            let _ = PropVariantClear(&mut value);
+        }
+        Ok(text)
+    }
+
+    fn pwstr_to_string(value: PWSTR) -> String {
+        if value.is_null() {
+            return String::new();
+        }
+        unsafe {
+            let mut len = 0;
+            while *value.0.add(len) != 0 {
+                len += 1;
+            }
+            String::from_utf16_lossy(std::slice::from_raw_parts(value.0, len))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn snapshot_round_trips_as_key_value_text() {
+            let snapshot = DefaultAudioSnapshot {
+                render_console: Some("render-console".to_owned()),
+                capture_communications: Some("capture-communications".to_owned()),
+                ..DefaultAudioSnapshot::default()
+            };
+
+            let parsed = DefaultAudioSnapshot::from_text(&snapshot.to_text()).unwrap();
+
+            assert_eq!(parsed, snapshot);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,6 +1297,30 @@ mod tests {
             CommandLine::InstallVbCable {
                 package: PathBuf::from(r"C:\ClearLine\vb-cable"),
             }
+        );
+    }
+
+    #[test]
+    fn parses_vb_cable_uninstall_and_default_audio_commands() {
+        assert_eq!(
+            parse(&["uninstall-vbcable"]).unwrap(),
+            CommandLine::UninstallVbCable
+        );
+        assert_eq!(
+            parse(&["save-default-audio", "--path", r"C:\ClearLine\audio.txt"]).unwrap(),
+            CommandLine::SaveDefaultAudio {
+                path: PathBuf::from(r"C:\ClearLine\audio.txt"),
+            }
+        );
+        assert_eq!(
+            parse(&["restore-default-audio", "--path", r"C:\ClearLine\audio.txt"]).unwrap(),
+            CommandLine::RestoreDefaultAudio {
+                path: PathBuf::from(r"C:\ClearLine\audio.txt"),
+            }
+        );
+        assert_eq!(
+            parse(&["set-default-vbcable-mic"]).unwrap(),
+            CommandLine::SetDefaultVbCableMic
         );
     }
 

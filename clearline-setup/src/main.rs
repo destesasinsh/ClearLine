@@ -73,6 +73,7 @@ enum SetupCommand {
     Uninstall {
         target_dir: Option<PathBuf>,
         quiet: bool,
+        remove_vb_cable: Option<bool>,
     },
     CleanupInstallDir {
         target_dir: PathBuf,
@@ -97,7 +98,11 @@ fn run() -> Result<()> {
     let command = parse_args(env::args().skip(1))?;
     match command {
         SetupCommand::Install { target_dir, quiet } => install(target_dir, quiet),
-        SetupCommand::Uninstall { target_dir, quiet } => uninstall(target_dir, quiet),
+        SetupCommand::Uninstall {
+            target_dir,
+            quiet,
+            remove_vb_cable,
+        } => uninstall(target_dir, quiet, remove_vb_cable),
         SetupCommand::CleanupInstallDir { target_dir, quiet } => {
             cleanup_install_dir(target_dir, quiet)
         }
@@ -113,6 +118,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<SetupCommand> {
     let mut target_dir = None;
     let mut cleanup_dir = None;
     let mut quiet = false;
+    let mut remove_vb_cable = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -127,6 +133,8 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<SetupCommand> {
             }
             "--target" => target_dir = Some(PathBuf::from(expect_value(&mut args, "--target")?)),
             "--quiet" => quiet = true,
+            "--remove-vb-cable" => remove_vb_cable = Some(true),
+            "--keep-vb-cable" => remove_vb_cable = Some(false),
             "--help" | "-h" | "/?" => return Ok(SetupCommand::Help),
             unknown => bail!("unknown argument: {unknown}\n{}", usage()),
         }
@@ -134,7 +142,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<SetupCommand> {
 
     match mode {
         "install" => Ok(SetupCommand::Install { target_dir, quiet }),
-        "uninstall" => Ok(SetupCommand::Uninstall { target_dir, quiet }),
+        "uninstall" => Ok(SetupCommand::Uninstall {
+            target_dir,
+            quiet,
+            remove_vb_cable,
+        }),
         "cleanup" => Ok(SetupCommand::CleanupInstallDir {
             target_dir: cleanup_dir
                 .ok_or_else(|| anyhow!("--cleanup-install-dir requires a directory"))?,
@@ -151,7 +163,7 @@ fn expect_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<S
 }
 
 fn usage() -> &'static str {
-    "usage:\n  ClearLineSetup.exe [--install] [--target <dir>] [--quiet]\n  ClearLineSetup.exe --uninstall [--target <dir>] [--quiet]"
+    "usage:\n  ClearLineSetup.exe [--install] [--target <dir>] [--quiet]\n  ClearLineSetup.exe --uninstall [--target <dir>] [--quiet] [--remove-vb-cable|--keep-vb-cable]"
 }
 
 #[cfg(not(windows))]
@@ -160,7 +172,11 @@ fn install(_target_dir: Option<PathBuf>, _quiet: bool) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn uninstall(_target_dir: Option<PathBuf>, _quiet: bool) -> Result<()> {
+fn uninstall(
+    _target_dir: Option<PathBuf>,
+    _quiet: bool,
+    _remove_vb_cable: Option<bool>,
+) -> Result<()> {
     bail!("ClearLineSetup.exe is only supported on Windows")
 }
 
@@ -196,7 +212,13 @@ fn install_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupLog
     create_start_menu_entries(&target_dir)?;
     log.line("Writing uninstall registry entries");
     write_uninstall_registry(&target_dir, log)?;
+    let default_audio_snapshot = save_default_audio_before_vb_cable_install(&target_dir, log);
     ensure_vb_cable_available(&target_dir, quiet, log)?;
+    restore_default_audio_after_vb_cable_install(
+        &target_dir,
+        default_audio_snapshot.as_deref(),
+        log,
+    );
     log.line("Verifying installed ClearLine payload and VB-CABLE endpoints");
     run_helper_logged(
         &target_dir,
@@ -220,10 +242,16 @@ fn install_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupLog
 }
 
 #[cfg(windows)]
-fn uninstall(target_dir: Option<PathBuf>, quiet: bool) -> Result<()> {
-    ensure_elevated(&["--uninstall"], target_dir.as_deref(), quiet)?;
+fn uninstall(
+    target_dir: Option<PathBuf>,
+    quiet: bool,
+    remove_vb_cable: Option<bool>,
+) -> Result<()> {
+    let mut args = elevation_args(&["--uninstall"], target_dir.as_deref(), quiet);
+    append_uninstall_choice_args(&mut args, remove_vb_cable);
+    ensure_elevated_args(args)?;
     let mut log = SetupLog::create()?;
-    let result = uninstall_with_log(target_dir, quiet, &mut log);
+    let result = uninstall_with_log(target_dir, quiet, remove_vb_cable, &mut log);
     if let Err(error) = result {
         log.line(format!("ERROR: {error:#}"));
         return Err(anyhow!("{error:#}\n日志文件: {}", log.path().display()));
@@ -232,14 +260,28 @@ fn uninstall(target_dir: Option<PathBuf>, quiet: bool) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn uninstall_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupLog) -> Result<()> {
+fn uninstall_with_log(
+    target_dir: Option<PathBuf>,
+    quiet: bool,
+    remove_vb_cable: Option<bool>,
+    log: &mut SetupLog,
+) -> Result<()> {
     let target_dir = target_dir.unwrap_or_else(default_install_dir);
     log.line(format!(
         "Uninstalling {APP_NAME} from {}",
         target_dir.display()
     ));
 
-    log.line("Leaving VB-CABLE installed because it is a shared virtual audio component.");
+    let remove_vb_cable = resolve_remove_vb_cable_choice(remove_vb_cable, quiet, log)?;
+    if remove_vb_cable {
+        log.line("User selected VB-CABLE removal during uninstall.");
+        let result = run_helper_logged(&target_dir, &["uninstall-vbcable"], log);
+        if let Err(error) = result {
+            log.line(format!("WARNING: VB-CABLE uninstall failed: {error:#}"));
+        }
+    } else {
+        log.line("Leaving VB-CABLE installed because it is a shared virtual audio component.");
+    }
     let _ = remove_start_menu_entries();
     let _ = delete_uninstall_registry(log);
     schedule_or_remove_install_dir(&target_dir, log)?;
@@ -249,7 +291,8 @@ fn uninstall_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupL
         show_message(
             "ClearLine 卸载完成",
             &format!(
-                "ClearLine 已卸载。VB-CABLE 是共享虚拟音频组件，默认保留；如需移除请使用 VB-CABLE 官方卸载器。\n\n若安装目录仍短暂存在，系统会在卸载进程退出后自动清理。\n\n日志文件：{}",
+                "ClearLine 已卸载。\n\nVB-CABLE 状态：{}\n\n若安装目录仍短暂存在，系统会在卸载进程退出后自动清理。\n\n日志文件：{}",
+                if remove_vb_cable { "已请求卸载" } else { "已保留" },
                 log.path().display()
             ),
         );
@@ -287,6 +330,15 @@ fn elevation_args(base_args: &[&str], target_dir: Option<&Path>, quiet: bool) ->
         args.push("--quiet".to_string());
     }
     args
+}
+
+#[cfg(windows)]
+fn append_uninstall_choice_args(args: &mut Vec<String>, remove_vb_cable: Option<bool>) {
+    match remove_vb_cable {
+        Some(true) => args.push("--remove-vb-cable".to_owned()),
+        Some(false) => args.push("--keep-vb-cable".to_owned()),
+        None => {}
+    }
 }
 
 #[cfg(windows)]
@@ -334,6 +386,60 @@ fn copy_self_for_uninstall(target_dir: &Path) -> Result<()> {
     fs::create_dir_all(&setup_dir)?;
     fs::copy(env::current_exe()?, setup_dir.join(SETUP_EXE_NAME))?;
     Ok(())
+}
+
+#[cfg(windows)]
+fn save_default_audio_before_vb_cable_install(
+    target_dir: &Path,
+    log: &mut SetupLog,
+) -> Option<PathBuf> {
+    let snapshot = target_dir
+        .join("installer")
+        .join("default-audio-before-vbcable.txt");
+    let snapshot_arg = snapshot.display().to_string();
+    log.line(format!(
+        "Saving default audio device snapshot before VB-CABLE install: {}",
+        snapshot.display()
+    ));
+    match run_helper_logged(
+        target_dir,
+        &["save-default-audio", "--path", snapshot_arg.as_str()],
+        log,
+    ) {
+        Ok(()) => Some(snapshot),
+        Err(error) => {
+            log.line(format!(
+                "WARNING: Could not save default audio device snapshot: {error:#}"
+            ));
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+fn restore_default_audio_after_vb_cable_install(
+    target_dir: &Path,
+    snapshot: Option<&Path>,
+    log: &mut SetupLog,
+) {
+    let Some(snapshot) = snapshot else {
+        log.line("Skipping default audio restore because no snapshot was saved.");
+        return;
+    };
+    let snapshot_arg = snapshot.display().to_string();
+    log.line(format!(
+        "Restoring default audio devices after VB-CABLE install: {}",
+        snapshot.display()
+    ));
+    if let Err(error) = run_helper_logged(
+        target_dir,
+        &["restore-default-audio", "--path", snapshot_arg.as_str()],
+        log,
+    ) {
+        log.line(format!(
+            "WARNING: Could not restore default audio devices after VB-CABLE install: {error:#}"
+        ));
+    }
 }
 
 #[cfg(windows)]
@@ -403,6 +509,33 @@ fn wait_for_vb_cable_endpoints(target_dir: &Path, log: &mut SetupLog) -> Result<
          Please reboot if Windows requested it, then run ClearLineSetup.exe again.\n\
          {error}"
     ))
+}
+
+#[cfg(windows)]
+fn resolve_remove_vb_cable_choice(
+    remove_vb_cable: Option<bool>,
+    quiet: bool,
+    log: &mut SetupLog,
+) -> Result<bool> {
+    if let Some(remove_vb_cable) = remove_vb_cable {
+        return Ok(remove_vb_cable);
+    }
+    if quiet {
+        log.line("Quiet uninstall did not specify VB-CABLE removal; keeping VB-CABLE.");
+        return Ok(false);
+    }
+    ask_remove_vb_cable_on_uninstall()
+}
+
+#[cfg(windows)]
+fn ask_remove_vb_cable_on_uninstall() -> Result<bool> {
+    match show_yes_no_cancel(
+        "ClearLine 卸载器",
+        "是否同时卸载 VB-CABLE 虚拟音频驱动？\n\n选择“是”：卸载 ClearLine 和 VB-CABLE。\n选择“否”：只卸载 ClearLine，保留 VB-CABLE。\n选择“取消”：取消卸载。",
+    ) {
+        Some(value) => Ok(value),
+        None => bail!("用户取消卸载"),
+    }
 }
 
 #[cfg(windows)]
@@ -896,6 +1029,29 @@ fn show_message(title: &str, message: &str) {
 }
 
 #[cfg(windows)]
+fn show_yes_no_cancel(title: &str, message: &str) -> Option<bool> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDCANCEL, IDNO, IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNOCANCEL,
+    };
+    let title = to_wide(title);
+    let message = to_wide(message);
+    let result = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2,
+        )
+    };
+    match result {
+        IDYES => Some(true),
+        IDNO => Some(false),
+        IDCANCEL => None,
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
 fn to_wide(value: &str) -> Vec<u16> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -939,7 +1095,28 @@ mod tests {
             parse(&["--uninstall", "--quiet", "--target", r"C:\ClearLine"]).unwrap(),
             SetupCommand::Uninstall {
                 target_dir: Some(PathBuf::from(r"C:\ClearLine")),
-                quiet: true
+                quiet: true,
+                remove_vb_cable: None
+            }
+        );
+    }
+
+    #[test]
+    fn parses_uninstall_vb_cable_choices() {
+        assert_eq!(
+            parse(&["--uninstall", "--remove-vb-cable"]).unwrap(),
+            SetupCommand::Uninstall {
+                target_dir: None,
+                quiet: false,
+                remove_vb_cable: Some(true)
+            }
+        );
+        assert_eq!(
+            parse(&["--uninstall", "--keep-vb-cable"]).unwrap(),
+            SetupCommand::Uninstall {
+                target_dir: None,
+                quiet: false,
+                remove_vb_cable: Some(false)
             }
         );
     }

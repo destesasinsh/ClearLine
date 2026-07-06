@@ -395,6 +395,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cpal",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

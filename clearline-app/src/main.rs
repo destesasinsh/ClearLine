@@ -702,6 +702,26 @@ impl ClearLineApp {
             if ui
                 .add(
                     egui::Button::new(
+                        RichText::new(set_default_microphone_button_label()).color(Color32::WHITE),
+                    )
+                    .fill(ios_blue())
+                    .stroke(Stroke::NONE)
+                    .corner_radius(12)
+                    .min_size(Vec2::new(156.0, 32.0)),
+                )
+                .clicked()
+            {
+                match windows_settings::set_vb_cable_output_as_default_microphone() {
+                    Ok(()) => self.status_message = default_microphone_set_status().to_owned(),
+                    Err(error) => {
+                        self.status_message = default_microphone_set_failed_status(error);
+                    }
+                }
+            }
+            ui.add_space(8.0);
+            if ui
+                .add(
+                    egui::Button::new(
                         RichText::new(open_sound_settings_button_label()).color(ios_blue()),
                     )
                     .fill(ios_control_fill())
@@ -1626,6 +1646,18 @@ fn open_sound_settings_button_label() -> &'static str {
     "打开声音设置"
 }
 
+fn set_default_microphone_button_label() -> &'static str {
+    "设为默认麦克风"
+}
+
+fn default_microphone_set_status() -> &'static str {
+    "已将 CABLE Output 设为默认麦克风"
+}
+
+fn default_microphone_set_failed_status(error: impl std::fmt::Display) -> String {
+    format!("设置默认麦克风失败：{error}")
+}
+
 fn sound_settings_opened_status() -> &'static str {
     "已打开 Windows 声音设置"
 }
@@ -1962,6 +1994,7 @@ mod tests {
         assert!(default_recording_device_message().contains("默认录音设备"));
         assert!(default_recording_device_message().contains("CABLE Output"));
         assert_eq!(open_sound_settings_button_label(), "打开声音设置");
+        assert_eq!(set_default_microphone_button_label(), "设为默认麦克风");
     }
 
     #[test]
@@ -1970,6 +2003,14 @@ mod tests {
         assert_eq!(
             sound_settings_open_failed_status("仅 Windows 可用"),
             "打开 Windows 声音设置失败：仅 Windows 可用"
+        );
+        assert_eq!(
+            default_microphone_set_status(),
+            "已将 CABLE Output 设为默认麦克风"
+        );
+        assert_eq!(
+            default_microphone_set_failed_status("helper 失败"),
+            "设置默认麦克风失败：helper 失败"
         );
     }
 
