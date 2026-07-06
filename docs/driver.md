@@ -94,6 +94,24 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\v
 ```
 
 
+## 一键准备测试机
+
+管理员 PowerShell：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\prepare-test-machine.ps1
+```
+
+脚本逻辑：
+
+1. 如果 TESTSIGNING 未开启，自动执行 `bcdedit /set TESTSIGNING ON` 并提示重启。
+2. 重启后再次运行，或执行 `-Action install`，脚本会把测试证书导入 LocalMachine、签名 catalog、安装驱动并检查设备。
+3. 只查看状态可执行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\prepare-test-machine.ps1 -Action status
+```
+
 ## 开启测试签名模式
 
 安装本地测试签名内核驱动前，需要开启 Windows TESTSIGNING 并重启：
