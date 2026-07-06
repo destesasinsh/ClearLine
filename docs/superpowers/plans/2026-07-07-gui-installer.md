@@ -134,3 +134,17 @@
 - [x] Read and propagate the elevated process exit code with `GetExitCodeProcess`.
 - [x] Close the process handle with `CloseHandle`.
 - [x] Add a regression test for elevation argument construction.
+
+### Task 11: Robust uninstall directory cleanup
+
+**Files:**
+- Modify: `clearline-setup/src/main.rs`
+- Modify: `tests/test-installer-layout.ps1`
+
+- [x] Reproduce real uninstall residue where registry/driver were removed but `C:\Program Files\ClearLine\ClearLine.exe` remained.
+- [x] Replace background `cmd rmdir` cleanup with a hidden `--cleanup-install-dir` setup mode.
+- [x] Copy the setup exe to `%ProgramData%\ClearLine\cleanup\ClearLineSetup-cleanup.exe` before deleting the install directory.
+- [x] Launch the cleanup copy from `env::temp_dir()` so the cleanup process does not run from the install directory.
+- [x] Delete the install directory from Rust with a 30-attempt retry loop and per-attempt logging.
+- [x] Use `ping -n 2 127.0.0.1 >nul` only for deleting the temporary cleanup exe after it exits.
+- [x] Add regression coverage for cleanup mode parsing and cleanup architecture markers.

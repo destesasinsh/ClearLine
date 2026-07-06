@@ -6,7 +6,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -67,6 +67,10 @@ enum SetupCommand {
         target_dir: Option<PathBuf>,
         quiet: bool,
     },
+    CleanupInstallDir {
+        target_dir: PathBuf,
+        quiet: bool,
+    },
     Help,
 }
 
@@ -87,6 +91,9 @@ fn run() -> Result<()> {
     match command {
         SetupCommand::Install { target_dir, quiet } => install(target_dir, quiet),
         SetupCommand::Uninstall { target_dir, quiet } => uninstall(target_dir, quiet),
+        SetupCommand::CleanupInstallDir { target_dir, quiet } => {
+            cleanup_install_dir(target_dir, quiet)
+        }
         SetupCommand::Help => {
             println!("{}", usage());
             Ok(())
@@ -97,12 +104,20 @@ fn run() -> Result<()> {
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<SetupCommand> {
     let mut mode = "install";
     let mut target_dir = None;
+    let mut cleanup_dir = None;
     let mut quiet = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--install" => mode = "install",
             "--uninstall" => mode = "uninstall",
+            "--cleanup-install-dir" => {
+                mode = "cleanup";
+                cleanup_dir = Some(PathBuf::from(expect_value(
+                    &mut args,
+                    "--cleanup-install-dir",
+                )?));
+            }
             "--target" => target_dir = Some(PathBuf::from(expect_value(&mut args, "--target")?)),
             "--quiet" => quiet = true,
             "--help" | "-h" | "/?" => return Ok(SetupCommand::Help),
@@ -113,6 +128,11 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<SetupCommand> {
     match mode {
         "install" => Ok(SetupCommand::Install { target_dir, quiet }),
         "uninstall" => Ok(SetupCommand::Uninstall { target_dir, quiet }),
+        "cleanup" => Ok(SetupCommand::CleanupInstallDir {
+            target_dir: cleanup_dir
+                .ok_or_else(|| anyhow!("--cleanup-install-dir requires a directory"))?,
+            quiet,
+        }),
         _ => unreachable!(),
     }
 }
@@ -134,6 +154,11 @@ fn install(_target_dir: Option<PathBuf>, _quiet: bool) -> Result<()> {
 
 #[cfg(not(windows))]
 fn uninstall(_target_dir: Option<PathBuf>, _quiet: bool) -> Result<()> {
+    bail!("ClearLineSetup.exe is only supported on Windows")
+}
+
+#[cfg(not(windows))]
+fn cleanup_install_dir(_target_dir: PathBuf, _quiet: bool) -> Result<()> {
     bail!("ClearLineSetup.exe is only supported on Windows")
 }
 
@@ -213,7 +238,7 @@ fn uninstall_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupL
     let _ = run_helper_logged(&target_dir, &["uninstall-driver"], log);
     let _ = remove_start_menu_entries();
     let _ = delete_uninstall_registry(log);
-    schedule_or_remove_install_dir(&target_dir)?;
+    schedule_or_remove_install_dir(&target_dir, log)?;
 
     log.line(format!("Uninstalled {APP_NAME}."));
     if !quiet {
@@ -230,12 +255,16 @@ fn uninstall_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupL
 
 #[cfg(windows)]
 fn ensure_elevated(base_args: &[&str], target_dir: Option<&Path>, quiet: bool) -> Result<()> {
+    ensure_elevated_args(elevation_args(base_args, target_dir, quiet))
+}
+
+#[cfg(windows)]
+fn ensure_elevated_args(args: Vec<String>) -> Result<()> {
     if is_user_admin() {
         return Ok(());
     }
 
     let current_exe = env::current_exe()?;
-    let args = elevation_args(base_args, target_dir, quiet);
     let exit_code = elevate_with_runas(&current_exe, &args)?;
     std::process::exit(exit_code as i32);
 }
@@ -447,24 +476,131 @@ fn remove_start_menu_entries() -> Result<()> {
 }
 
 #[cfg(windows)]
-fn schedule_or_remove_install_dir(target_dir: &Path) -> Result<()> {
+fn schedule_or_remove_install_dir(target_dir: &Path, log: &mut SetupLog) -> Result<()> {
     let current_exe = env::current_exe().unwrap_or_default();
     let running_from_target = current_exe.starts_with(target_dir);
     if running_from_target {
-        let command = format!(
-            "timeout /t 2 /nobreak >nul & rmdir /s /q \"{}\"",
-            target_dir.display()
-        );
-        let mut cleanup = Command::new("cmd.exe");
-        cleanup.args(["/C", &command]);
-        cleanup.creation_flags(CREATE_NO_WINDOW);
-        cleanup.spawn()?;
+        spawn_cleanup_copy(target_dir, log)?;
         return Ok(());
     }
 
+    remove_install_dir_now(target_dir, log)
+}
+
+#[cfg(windows)]
+fn spawn_cleanup_copy(target_dir: &Path, log: &mut SetupLog) -> Result<()> {
+    let cleanup_exe = cleanup_copy_path()?;
+    if let Some(parent) = cleanup_exe.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(env::current_exe()?, &cleanup_exe)?;
+    log.line(format!("Copied cleanup setup to {}", cleanup_exe.display()));
+
+    let mut cleanup = Command::new(&cleanup_exe);
+    cleanup.current_dir(env::temp_dir());
+    cleanup.arg("--cleanup-install-dir");
+    cleanup.arg(target_dir);
+    cleanup.arg("--quiet");
+    cleanup.creation_flags(CREATE_NO_WINDOW);
+    cleanup.spawn()?;
+    log.line(format!(
+        "Spawned cleanup setup from {}",
+        cleanup_exe.display()
+    ));
+    Ok(())
+}
+
+#[cfg(windows)]
+fn cleanup_copy_path() -> Result<PathBuf> {
+    let program_data =
+        env::var_os("ProgramData").ok_or_else(|| anyhow!("ProgramData is not set"))?;
+    Ok(PathBuf::from(program_data)
+        .join("ClearLine")
+        .join("cleanup")
+        .join("ClearLineSetup-cleanup.exe"))
+}
+
+#[cfg(windows)]
+fn cleanup_install_dir(target_dir: PathBuf, quiet: bool) -> Result<()> {
+    let mut elevation_args = vec![
+        "--cleanup-install-dir".to_string(),
+        target_dir.display().to_string(),
+    ];
+    if quiet {
+        elevation_args.push("--quiet".to_string());
+    }
+    ensure_elevated_args(elevation_args)?;
+    let mut log = SetupLog::create()?;
+    let result = cleanup_install_dir_with_retry(&target_dir, &mut log);
+    if let Err(error) = result {
+        log.line(format!("ERROR: {error:#}"));
+        return Err(anyhow!("{error:#}\n日志文件: {}", log.path().display()));
+    }
+    schedule_cleanup_self_delete(&mut log)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn cleanup_install_dir_with_retry(target_dir: &Path, log: &mut SetupLog) -> Result<()> {
+    const CLEANUP_ATTEMPTS: usize = 30;
+    log.line(format!(
+        "Cleaning install directory with retry: {}",
+        target_dir.display()
+    ));
+    for attempt in 1..=CLEANUP_ATTEMPTS {
+        log.line(format!("Cleanup attempt {attempt}/{CLEANUP_ATTEMPTS}"));
+        if !target_dir.exists() {
+            log.line("Install directory is already absent");
+            return Ok(());
+        }
+        match fs::remove_dir_all(target_dir) {
+            Ok(()) => {
+                log.line("Install directory removed");
+                return Ok(());
+            }
+            Err(error) => {
+                log.line(format!(
+                    "Install directory removal failed on attempt {attempt}: {error}"
+                ));
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        }
+    }
+    bail!(
+        "failed to remove install directory after {CLEANUP_ATTEMPTS} attempts: {}",
+        target_dir.display()
+    )
+}
+
+#[cfg(windows)]
+fn schedule_cleanup_self_delete(log: &mut SetupLog) -> Result<()> {
+    let current_exe = env::current_exe()?;
+    let command = format!(
+        "ping -n 2 127.0.0.1 >nul & del /f /q \"{}\"",
+        current_exe.display()
+    );
+    log.line(format!("cleanup self-delete command: {command}"));
+    let mut cleanup = Command::new("cmd.exe");
+    cleanup.current_dir(env::temp_dir());
+    cleanup.args(["/C", &command]);
+    cleanup.creation_flags(CREATE_NO_WINDOW);
+    cleanup.spawn()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn remove_install_dir_now(target_dir: &Path, log: &mut SetupLog) -> Result<()> {
     if target_dir.exists() {
+        log.line(format!(
+            "Removing install directory now: {}",
+            target_dir.display()
+        ));
         fs::remove_dir_all(target_dir)?;
     }
+    log.line(format!(
+        "Install directory removed or already absent: {}",
+        target_dir.display()
+    ));
     Ok(())
 }
 
@@ -680,6 +816,22 @@ mod tests {
                 r"C:\Program Files\ClearLine".to_string(),
                 "--quiet".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn parses_cleanup_install_dir_quiet() {
+        assert_eq!(
+            parse(&[
+                "--cleanup-install-dir",
+                r"C:\Program Files\ClearLine",
+                "--quiet"
+            ])
+            .unwrap(),
+            SetupCommand::CleanupInstallDir {
+                target_dir: PathBuf::from(r"C:\Program Files\ClearLine"),
+                quiet: true
+            }
         );
     }
 }
