@@ -28,6 +28,8 @@ const VB_CABLE_EXTRACTED_DIR_NAME: &str = "VBCABLE_Driver_Pack45";
 const VB_CABLE_RENDER_DEVICE: &str = "CABLE Input / CABLE In 16 Ch";
 const VB_CABLE_CAPTURE_DEVICE: &str = "CABLE Output";
 const VB_CABLE_HARDWARE_ID: &str = "VBAudioVACWDM";
+const VB_CABLE_VERIFY_RETRY_COUNT: u32 = 30;
+const VB_CABLE_VERIFY_RETRY_DELAY: Duration = Duration::from_secs(1);
 const UNINSTALL_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClearLine";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -359,15 +361,48 @@ fn ensure_vb_cable_available(target_dir: &Path, _quiet: bool, log: &mut SetupLog
         log,
     )?;
 
-    log.line("Checking VB-CABLE endpoints after standard driver installation");
-    run_helper_logged(target_dir, &["verify-vb-cable"], log).map_err(|error| {
-        anyhow!(
-            "VB-CABLE endpoints were still not detected after driver installation.\n\
-             Expected render device '{VB_CABLE_RENDER_DEVICE}' and recording device '{VB_CABLE_CAPTURE_DEVICE}'.\n\
-             Please reboot if Windows requested it, then run ClearLineSetup.exe again.\n\
-             {error:#}"
-        )
-    })
+    wait_for_vb_cable_endpoints(target_dir, log)
+}
+
+#[cfg(windows)]
+fn wait_for_vb_cable_endpoints(target_dir: &Path, log: &mut SetupLog) -> Result<()> {
+    log.line(format!(
+        "Waiting for VB-CABLE endpoints after driver installation, up to {VB_CABLE_VERIFY_RETRY_COUNT}s"
+    ));
+
+    let mut last_error = None;
+    for attempt in 1..=VB_CABLE_VERIFY_RETRY_COUNT {
+        log.line(format!(
+            "Checking VB-CABLE endpoints after standard driver installation, attempt {attempt}/{VB_CABLE_VERIFY_RETRY_COUNT}"
+        ));
+        match run_helper_logged(target_dir, &["verify-vb-cable"], log) {
+            Ok(()) => {
+                log.line(format!(
+                    "VB-CABLE endpoints detected on attempt {attempt}/{VB_CABLE_VERIFY_RETRY_COUNT}."
+                ));
+                return Ok(());
+            }
+            Err(error) => {
+                log.line(format!(
+                    "VB-CABLE endpoints not ready on attempt {attempt}/{VB_CABLE_VERIFY_RETRY_COUNT}: {error:#}"
+                ));
+                last_error = Some(error);
+                if attempt < VB_CABLE_VERIFY_RETRY_COUNT {
+                    std::thread::sleep(VB_CABLE_VERIFY_RETRY_DELAY);
+                }
+            }
+        }
+    }
+
+    let error = last_error
+        .map(|error| format!("{error:#}"))
+        .unwrap_or_else(|| "no verification attempt was run".to_owned());
+    Err(anyhow!(
+        "VB-CABLE endpoints were still not detected after driver installation.\n\
+         Expected render device '{VB_CABLE_RENDER_DEVICE}' and recording device '{VB_CABLE_CAPTURE_DEVICE}'.\n\
+         Please reboot if Windows requested it, then run ClearLineSetup.exe again.\n\
+         {error}"
+    ))
 }
 
 #[cfg(windows)]
