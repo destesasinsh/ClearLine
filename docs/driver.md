@@ -54,6 +54,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\i
 
 脚本会请求管理员权限，安装或修复 `Microsoft.WindowsWDK.10.0.26100`，并用 `clearline-driver\wdk-desktop.vsconfig` 给 Visual Studio 2022 添加 `Component.Microsoft.Windows.DriverKit`。
 
+单独检查 VS DriverKit 组件：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\check-vs-driverkit.ps1
+```
+
 安装后快速确认：
 
 ```powershell
@@ -80,6 +86,12 @@ clearline-driver\artifacts\package
 - `TabletAudioSample.sys`
 - `KeywordDetectorContosoAdapter.dll`，如果对应项目构建成功
 - `*.cat`，当 `inf2cat.exe` 可用时生成
+
+构建后验证驱动包：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\verify-driver-package.ps1
+```
 
 
 ## 开启测试签名模式
