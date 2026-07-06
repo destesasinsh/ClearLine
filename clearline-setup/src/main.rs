@@ -3,7 +3,7 @@
 
 use std::env;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -22,7 +22,12 @@ const APP_NAME: &str = "ClearLine";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const SETUP_EXE_NAME: &str = "ClearLineSetup.exe";
 const HELPER_RELATIVE_PATH: &str = "installer/clearline-installer-helper.exe";
-const DEVICE_NAME: &str = "ClearLine Virtual Microphone";
+const VB_CABLE_PAYLOAD_DIR: &str = "virtual-audio/vb-cable";
+const VB_CABLE_ZIP_NAME: &str = "VBCABLE_Driver_Pack45.zip";
+const VB_CABLE_EXTRACTED_DIR_NAME: &str = "VBCABLE_Driver_Pack45";
+const VB_CABLE_RENDER_DEVICE: &str = "CABLE Input / CABLE In 16 Ch";
+const VB_CABLE_CAPTURE_DEVICE: &str = "CABLE Output";
+const VB_CABLE_HARDWARE_ID: &str = "VBAudioVACWDM";
 const UNINSTALL_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClearLine";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -189,25 +194,22 @@ fn install_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupLog
     create_start_menu_entries(&target_dir)?;
     log.line("Writing uninstall registry entries");
     write_uninstall_registry(&target_dir, log)?;
-    log.line("Installing ClearLine virtual microphone driver");
+    ensure_vb_cable_available(&target_dir, quiet, log)?;
+    log.line("Verifying installed ClearLine payload and VB-CABLE endpoints");
     run_helper_logged(
         &target_dir,
-        &["install-driver", "--package", "driver/package"],
-        log,
-    )?;
-    log.line("Verifying installed ClearLine payload and virtual microphone");
-    run_helper_logged(
-        &target_dir,
-        &["verify-install", "--app", ".", "--require-device"],
+        &["verify-install", "--app", ".", "--require-vb-cable"],
         log,
     )?;
 
-    log.line(format!("Installed {APP_NAME} with {DEVICE_NAME}."));
+    log.line(format!(
+        "Installed {APP_NAME} with VB-CABLE backend: render={VB_CABLE_RENDER_DEVICE}, capture={VB_CABLE_CAPTURE_DEVICE}."
+    ));
     if !quiet {
         show_message(
             "ClearLine 安装完成",
             &format!(
-                "ClearLine 已安装完成。请在语音软件中选择 ClearLine Virtual Microphone。\n\n日志文件：{}",
+                "ClearLine 已安装完成。\n\nClearLine uses VB-Audio VB-CABLE as the virtual audio device.\nVB-CABLE source: https://www.vb-cable.com / https://vb-audio.com/Cable/\nVB-CABLE is donationware and users may support/license it through VB-Audio.\n\nClearLine 会输出到 {VB_CABLE_RENDER_DEVICE}，请在 Discord、微信、QQ、浏览器会议或游戏语音中选择 {VB_CABLE_CAPTURE_DEVICE} 作为麦克风。\n\n日志文件：{}",
                 log.path().display()
             ),
         );
@@ -235,7 +237,7 @@ fn uninstall_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupL
         target_dir.display()
     ));
 
-    let _ = run_helper_logged(&target_dir, &["uninstall-driver"], log);
+    log.line("Leaving VB-CABLE installed because it is a shared virtual audio component.");
     let _ = remove_start_menu_entries();
     let _ = delete_uninstall_registry(log);
     schedule_or_remove_install_dir(&target_dir, log)?;
@@ -245,7 +247,7 @@ fn uninstall_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupL
         show_message(
             "ClearLine 卸载完成",
             &format!(
-                "ClearLine 已卸载。若安装目录仍短暂存在，系统会在卸载进程退出后自动清理。\n\n日志文件：{}",
+                "ClearLine 已卸载。VB-CABLE 是共享虚拟音频组件，默认保留；如需移除请使用 VB-CABLE 官方卸载器。\n\n若安装目录仍短暂存在，系统会在卸载进程退出后自动清理。\n\n日志文件：{}",
                 log.path().display()
             ),
         );
@@ -329,6 +331,112 @@ fn copy_self_for_uninstall(target_dir: &Path) -> Result<()> {
     let setup_dir = target_dir.join("installer");
     fs::create_dir_all(&setup_dir)?;
     fs::copy(env::current_exe()?, setup_dir.join(SETUP_EXE_NAME))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn ensure_vb_cable_available(target_dir: &Path, _quiet: bool, log: &mut SetupLog) -> Result<()> {
+    log_vb_cable_notice(log);
+    log.line(format!(
+        "VB-CABLE root-enumerated hardware id: {VB_CABLE_HARDWARE_ID}"
+    ));
+    log.line("Checking VB-CABLE endpoints before installation attempt");
+    match run_helper_logged(target_dir, &["verify-vb-cable"], log) {
+        Ok(()) => {
+            log.line("VB-CABLE already detected; skipping VB-CABLE devnode creation.");
+            return Ok(());
+        }
+        Err(error) => {
+            log.line(format!("VB-CABLE not detected before setup: {error:#}"));
+        }
+    }
+
+    let package_dir = extract_vb_cable_package(target_dir, log)?;
+    let package_arg = package_dir.display().to_string();
+    run_helper_logged(
+        target_dir,
+        &["install-vbcable", "--package", package_arg.as_str()],
+        log,
+    )?;
+
+    log.line("Checking VB-CABLE endpoints after standard driver installation");
+    run_helper_logged(target_dir, &["verify-vb-cable"], log).map_err(|error| {
+        anyhow!(
+            "VB-CABLE endpoints were still not detected after driver installation.\n\
+             Expected render device '{VB_CABLE_RENDER_DEVICE}' and recording device '{VB_CABLE_CAPTURE_DEVICE}'.\n\
+             Please reboot if Windows requested it, then run ClearLineSetup.exe again.\n\
+             {error:#}"
+        )
+    })
+}
+
+#[cfg(windows)]
+fn log_vb_cable_notice(log: &mut SetupLog) {
+    log.line("ClearLine uses VB-Audio VB-CABLE as the virtual audio device.");
+    log.line("VB-CABLE source: https://www.vb-cable.com / https://vb-audio.com/Cable/");
+    log.line("VB-CABLE is donationware and users may support/license it through VB-Audio.");
+}
+
+#[cfg(windows)]
+fn extract_vb_cable_package(target_dir: &Path, log: &mut SetupLog) -> Result<PathBuf> {
+    let payload_dir = target_dir.join(VB_CABLE_PAYLOAD_DIR.replace('/', "\\"));
+    let zip_path = payload_dir.join(VB_CABLE_ZIP_NAME);
+    let extract_dir = payload_dir.join(VB_CABLE_EXTRACTED_DIR_NAME);
+    log.line(format!(
+        "Extracting official VB-CABLE package: {} -> {}",
+        zip_path.display(),
+        extract_dir.display()
+    ));
+    extract_zip_to_dir(&zip_path, &extract_dir)?;
+    validate_extracted_vb_cable_package(&extract_dir)?;
+    Ok(extract_dir)
+}
+
+#[cfg(windows)]
+fn extract_zip_to_dir(zip_path: &Path, destination: &Path) -> Result<()> {
+    if !zip_path.is_file() {
+        bail!("official VB-CABLE zip missing: {}", zip_path.display());
+    }
+    if destination.exists() {
+        fs::remove_dir_all(destination)?;
+    }
+    fs::create_dir_all(destination)?;
+
+    let file = File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let Some(enclosed) = entry.enclosed_name() else {
+            bail!("VB-CABLE zip contains unsafe path: {}", entry.name());
+        };
+        let output = destination.join(enclosed);
+        if entry.is_dir() {
+            fs::create_dir_all(&output)?;
+            continue;
+        }
+        if let Some(parent) = output.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        fs::write(output, bytes)?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn validate_extracted_vb_cable_package(package_dir: &Path) -> Result<()> {
+    for name in [
+        "readme.txt",
+        "vbMmeCable64_win10.inf",
+        "vbaudio_cable64_win10.sys",
+        "vbaudio_cable64_win10.cat",
+    ] {
+        let path = package_dir.join(name);
+        if !path.is_file() {
+            bail!("extracted VB-CABLE package missing {}", path.display());
+        }
+    }
     Ok(())
 }
 

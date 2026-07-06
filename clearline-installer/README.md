@@ -6,12 +6,22 @@ The installer embeds:
 
 - `dist/ClearLine.exe`
 - `dist/models/deepfilternet/*` required by runtime
-- `clearline-driver/artifacts/package/*`
+- official basic `third_party/vb-cable/VBCABLE_Driver_Pack45.zip`
 - `target/release/clearline-installer-helper.exe`
 
-At install time, `ClearLineSetup.exe` elevates with UAC when needed, extracts the embedded payload to `%ProgramFiles%\ClearLine`, registers uninstall information, creates a Start Menu entry, and calls the native helper for driver install/verification.
+Current backend: `vb-cable`.
 
-At uninstall time, the installed setup exe calls the helper to remove the driver, removes registry/shortcut entries, and deletes the install directory.
+- ClearLine uses VB-Audio VB-CABLE as the virtual audio device.
+- VB-CABLE source: <https://www.vb-cable.com> / <https://vb-audio.com/Cable/>
+- VB-CABLE is donationware and users may support/license it through VB-Audio.
+- ClearLine outputs to the VB-CABLE render endpoint, shown as `CABLE Input` or `CABLE In 16 Ch` depending on the official VB-CABLE package version.
+- User applications should select `CABLE Output` as the microphone.
+
+At install time, `ClearLineSetup.exe` elevates with UAC when needed, extracts the embedded payload to `%ProgramFiles%\ClearLine`, registers uninstall information, creates a Start Menu entry, extracts the official VB-CABLE zip without modifying its `.inf`, `.sys`, or `.cat` files, and calls the native helper to create/bind one `VBAudioVACWDM` root-enumerated VB-CABLE device when `CABLE Input` / `CABLE Output` are not already present.
+
+The single-device rule applies to the root-enumerated VB-CABLE driver devnode. Windows still exposes render/capture `AudioEndpoint` entries for that one devnode; those `SWD\MMDEVAPI` endpoints are expected and are not additional ClearLine-created root devices.
+
+At uninstall time, the installed setup exe removes registry/shortcut entries and deletes the install directory. VB-CABLE is left installed by default because it is a shared virtual audio component.
 
 ## Validate payload without building the installer
 
@@ -51,17 +61,17 @@ Install and uninstall logs are written to:
 %ProgramData%\ClearLine\logs\ClearLineSetup-*.log
 ```
 
-The log records setup steps, registry commands, and helper stdout/stderr so driver install or device creation failures can be diagnosed after the GUI installer exits.
+The log records setup steps, registry commands, VB-CABLE zip extraction, helper stdout/stderr, `pnputil` output, single VB-CABLE root devnode creation/reuse/binding results, and final `CABLE Input` / `CABLE In 16 Ch` plus `CABLE Output` detection.
 
 ## Verify installed state
 
-After running `ClearLineSetup.exe`, verify installed files, uninstall registry entry, Start Menu entry, helper verification, and the ClearLine virtual microphone device:
+After running `ClearLineSetup.exe`, verify installed files, uninstall registry entry, Start Menu entry, helper verification, and the VB-CABLE endpoints:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-installed-clearline.ps1
 ```
 
-To verify only files/registry while skipping the PnP device check:
+To verify only files/registry while skipping the VB-CABLE endpoint check:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-installed-clearline.ps1 -SkipDevice
@@ -75,4 +85,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 
 ## Notes
 
-This installer requests administrator rights because it installs the ClearLine Virtual Microphone driver. The current development build still depends on the current driver signing state. Public distribution still needs production Authenticode signing for the installer/app and official Microsoft driver signing for the kernel driver package.
+This installer requests administrator rights because it installs the official VB-CABLE driver when missing. The in-repo `clearline-driver/` self-driver is preserved but not installed by the default release path until a Microsoft-signed driver package is available. The current VB-CABLE backend does not require Windows TESTSIGNING.

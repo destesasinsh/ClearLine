@@ -51,11 +51,13 @@ $SetupCargo = Join-Path $SetupRoot "Cargo.toml"
 $SetupBuild = Join-Path $SetupRoot "build.rs"
 $SetupMain = Join-Path $SetupRoot "src\main.rs"
 $SetupManifest = Join-Path $SetupRoot "ClearLineSetup.exe.manifest"
+$VbCableZip = Join-Path $RepoRoot "third_party\vb-cable\VBCABLE_Driver_Pack45.zip"
 
 Assert-FileMissing -Path $LegacyIssPath
 foreach ($path in @($BuildScript, $ArtifactVerifier, $InstalledVerifier, $UninstalledVerifier, $HelperCargo, $HelperMain, $SetupCargo, $SetupBuild, $SetupMain, $SetupManifest)) {
     Assert-FileExists -Path $path
 }
+Assert-FileExists -Path $VbCableZip
 
 $build = Get-Content -LiteralPath $BuildScript -Raw
 foreach ($marker in @(
@@ -65,9 +67,13 @@ foreach ($marker in @(
     "ClearLineSetup.exe",
     "clearline-setup.exe",
     "verify-installer-artifact.ps1",
+    "third_party\vb-cable\VBCABLE_Driver_Pack45.zip",
     "SkipCompile"
 )) {
     Assert-Contains -Text $build -Marker $marker -Label "build-installer.ps1"
+}
+foreach ($marker in @("clearline-driver\\artifacts\\package", "ClearLineVirtualAudio.inf", "TabletAudioSample.sys")) {
+    Assert-NotContains -Text $build -Marker $marker -Label "build-installer.ps1"
 }
 foreach ($marker in @("ISCC.exe", "Inno Setup", "winget install --id JRSoftware.InnoSetup -e", "ClearLine.iss")) {
     Assert-NotContains -Text $build -Marker $marker -Label "build-installer.ps1"
@@ -81,11 +87,16 @@ foreach ($marker in @(
     "ClearLine.exe",
     "dist",
     "models/deepfilternet",
-    "ClearLineVirtualAudio.inf",
+    "third_party",
+    "vb-cable",
+    "virtual-audio/vb-cable/VBCABLE_Driver_Pack45.zip",
     "clearline-installer-helper.exe",
     "CLEARLINE_SETUP_STRICT_PAYLOAD"
 )) {
     Assert-Contains -Text $setupBuildText -Marker $marker -Label "clearline-setup build.rs"
+}
+foreach ($marker in @("driver/package/ClearLineVirtualAudio.inf", "driver/package/TabletAudioSample.sys", "driver/package/clearline.cat")) {
+    Assert-NotContains -Text $setupBuildText -Marker $marker -Label "clearline-setup build.rs"
 }
 
 
@@ -128,14 +139,24 @@ foreach ($marker in @(
     "ping -n 2 127.0.0.1 >nul",
     "runas",
     "clearline-installer-helper.exe",
-    "install-driver",
+    "VBCABLE_Driver_Pack45.zip",
+    "extract_vb_cable_package",
+    "install-vbcable",
+    "--require-vb-cable",
+    "VBAudioVACWDM",
+    "skipping VB-CABLE devnode creation",
+    "ClearLine uses VB-Audio VB-CABLE as the virtual audio device.",
+    "https://www.vb-cable.com",
+    "https://vb-audio.com/Cable/",
+    "VB-CABLE is donationware",
     "verify-install",
-    "uninstall-driver",
     "UninstallString",
-    "ClearLine Virtual Microphone",
     "ClearLineSetup.exe"
 )) {
     Assert-Contains -Text $setupMainText -Marker $marker -Label "clearline-setup main.rs"
+}
+foreach ($marker in @("install-driver", "uninstall-driver", "ClearLine Virtual Microphone")) {
+    Assert-NotContains -Text $setupMainText -Marker $marker -Label "clearline-setup main.rs"
 }
 Assert-NotContains -Text $setupMainText -Marker "powershell" -Label "clearline-setup main.rs"
 
@@ -157,29 +178,45 @@ foreach ($marker in @(
     "ClearLine.exe",
     "clearline-installer-helper.exe",
     "verify-install --app",
-    "ClearLine Virtual Microphone",
-    "Get-ItemProperty",
-    "Get-PnpDevice"
+    "--require-vb-cable",
+    "CABLE Input",
+    "CABLE In 16 Ch",
+    "CABLE Output",
+    "Get-ItemProperty"
 )) {
     Assert-Contains -Text $installedVerifierText -Marker $marker -Label "verify-installed-clearline.ps1"
 }
+Assert-NotContains -Text $installedVerifierText -Marker "ClearLine Virtual Microphone" -Label "verify-installed-clearline.ps1"
+Assert-NotContains -Text $installedVerifierText -Marker "--require-device" -Label "verify-installed-clearline.ps1"
 
 $uninstalledVerifierText = Get-Content -LiteralPath $UninstalledVerifier -Raw
 foreach ($marker in @(
     "ClearLine.exe",
-    "ClearLine Virtual Microphone",
     "Get-ItemProperty",
-    "Get-PnpDevice",
     "UninstallString"
 )) {
     Assert-Contains -Text $uninstalledVerifierText -Marker $marker -Label "verify-uninstalled-clearline.ps1"
 }
+Assert-NotContains -Text $uninstalledVerifierText -Marker "ClearLine Virtual Microphone" -Label "verify-uninstalled-clearline.ps1"
+Assert-NotContains -Text $uninstalledVerifierText -Marker "Get-PnpDevice" -Label "verify-uninstalled-clearline.ps1"
 
 $helper = Get-Content -LiteralPath $HelperMain -Raw
 foreach ($marker in @(
     "install-driver",
     "uninstall-driver",
+    "install-vbcable",
     "verify-install",
+    "verify-vb-cable",
+    "CABLE Input",
+    "CABLE In 16 Ch",
+    "CABLE Output",
+    "VBAudioVACWDM",
+    "VB-CABLE root devnodes",
+    "Reusing existing VB-CABLE root devnode",
+    "not creating another one",
+    "parse_vb_cable_root_instances",
+    "vbMmeCable64_win10.inf",
+    "cpal",
     "SetupDiCreateDeviceInfoList",
     "SetupDiCreateDeviceInfoW",
     "SetupDiSetDeviceRegistryPropertyW",

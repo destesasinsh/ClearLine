@@ -9,6 +9,8 @@ pub const MODE_HIGH_QUALITY: &str = "high_quality";
 pub const STRENGTH_GENTLE: &str = "gentle";
 pub const STRENGTH_BALANCED: &str = "balanced";
 pub const STRENGTH_STRONG: &str = "strong";
+pub const OUTPUT_TARGET_VB_CABLE: &str = "vb_cable";
+#[cfg(test)]
 pub const OUTPUT_TARGET_VIRTUAL_MIC: &str = "clearline_virtual_microphone";
 #[cfg(test)]
 pub const OUTPUT_TARGET_AUDIO_DEVICE: &str = "audio_device";
@@ -47,7 +49,7 @@ impl Default for PersistedSettings {
             input_device_name: None,
             output_device_id: None,
             output_device_name: None,
-            output_target: OUTPUT_TARGET_VIRTUAL_MIC.to_owned(),
+            output_target: OUTPUT_TARGET_VB_CABLE.to_owned(),
             suppressor_mode: MODE_HIGH_QUALITY.to_owned(),
             suppression_strength: STRENGTH_BALANCED.to_owned(),
             wind_noise_reduction_enabled: false,
@@ -70,7 +72,7 @@ fn default_suppression_strength() -> String {
 }
 
 fn default_output_target() -> String {
-    OUTPUT_TARGET_VIRTUAL_MIC.to_owned()
+    OUTPUT_TARGET_VB_CABLE.to_owned()
 }
 
 fn default_echo_cancellation_enabled() -> bool {
@@ -194,7 +196,7 @@ mod tests {
         let settings = PersistedSettings::default();
 
         assert_eq!(settings.version, 2);
-        assert_eq!(settings.output_target, OUTPUT_TARGET_VIRTUAL_MIC);
+        assert_eq!(settings.output_target, OUTPUT_TARGET_VB_CABLE);
         assert_eq!(settings.suppressor_mode, "high_quality");
         assert_eq!(settings.suppression_strength, "balanced");
         assert!(!settings.wind_noise_reduction_enabled);

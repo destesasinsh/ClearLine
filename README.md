@@ -2,7 +2,7 @@
 
 ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 
-目标用户流程：选择真实麦克风设备，ClearLine 对输入做实时降噪，然后把处理后的音频写入 ClearLine Virtual Microphone。用户再把该虚拟麦克风设为 Windows 默认录音设备，使 Discord、微信、QQ、浏览器会议、游戏语音等应用都使用降噪后的输入。
+目标用户流程：选择真实麦克风设备，ClearLine 对输入做实时降噪，然后把处理后的音频写入 VB-CABLE 播放端点（`CABLE Input` 或官方新版包里的 `CABLE In 16 Ch`）。用户再把 VB-CABLE 录音端点 `CABLE Output` 设为 Windows 默认录音设备，或在 Discord、微信、QQ、浏览器会议、游戏语音等应用里选择它，使这些应用都使用降噪后的输入。
 
 ## 当前 MVP 范围
 
@@ -28,7 +28,7 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 - 状态页会显示回音消除后端、系统播放参考音频电平、参考缓冲量、参考缺帧和丢弃计数。
 - UI 会显示版本号、debug/release 构建类型和 Git commit，方便区分测试 exe。
 - 本地设置会保存到 `%APPDATA%\ClearLine\settings.json`：输入设备、强度、抗风噪和回音消除开关会在下次启动时恢复；旧版低延迟模式设置会自动迁移到高质量模式。
-- 设备页提供“打开声音设置”按钮，方便用户把 ClearLine Virtual Microphone 手动设为 Windows 默认录音设备；当前不自动修改系统默认设备。
+- 设备页提供“打开声音设置”按钮，方便用户把 `CABLE Output` 手动设为 Windows 默认录音设备；当前不自动修改系统默认设备。
 - 非 Windows 主机只保证开发期可编译；设备枚举返回空列表。
 
 当前不实现：
@@ -87,13 +87,13 @@ cargo run -p clearline-core --features aec --example probe_realtime_aec
 
 预期输出：10 秒内持续打印 `processed_frames`，`reference_level` 在系统音频播放时应高于 0，最后打印 `ClearLine realtime AEC probe OK`。这个命令用于验证“默认播放设备 loopback 参考音频 + 默认麦克风输入 + AEC3 worker”能在线跑通，不用于听感验收。
 
-验证真实 `AudioPipeline -> ClearLine Virtual Microphone` 路径：
+验证真实 `AudioPipeline -> VB-CABLE` 路径：
 
 ```powershell
 cargo run -p clearline-core --features aec --example probe_pipeline_aec
 ```
 
-预期输出：`backend=Aec3`，`reference_level` 在系统音频播放时高于 0，最后打印 `ClearLine AudioPipeline AEC probe OK`。这个命令会启动生产音频管线并写入 ClearLine Virtual Microphone，用于确认主程序会走同一条 AEC API 路径。
+预期输出：`backend=Aec3`，`reference_level` 在系统音频播放时高于 0，最后打印 `ClearLine AudioPipeline AEC probe OK`。这个命令会启动生产音频管线并写入当前配置的 VB-CABLE 播放端点，用于确认主程序会走同一条 AEC API 路径。
 
 ## 开发命令
 
@@ -153,7 +153,7 @@ target/release/clearline-app.exe
 
 删除该文件可恢复默认选择。
 
-手动设置默认录音设备：在 ClearLine 的设备页点击“打开声音设置”，然后在 Windows 中把 ClearLine Virtual Microphone 设为默认录音设备。
+手动设置默认录音设备：在 ClearLine 的设备页点击“打开声音设置”，然后在 Windows 中把 `CABLE Output` 设为默认录音设备，或在 Discord、微信、QQ、浏览器会议、游戏语音等软件中直接选择 `CABLE Output`。
 
 当前也可以复制为更面向用户的文件名：
 
@@ -163,7 +163,19 @@ dist/ClearLine.exe
 
 ### 自包含安装器
 
-ClearLine 的安装器项目位于 `clearline-setup/` 和 `clearline-installer/`。当前主路径是 Rust 原生自包含安装器：生成的 `ClearLineSetup.exe` 已内嵌主程序、DeepFilterNet 模型、ClearLine Virtual Microphone 驱动包和原生 `clearline-installer-helper.exe`。用户运行这一个 exe 即可安装，不需要安装任何第三方安装器、PowerShell 模块或其他安装前置条件。
+ClearLine 的安装器项目位于 `clearline-setup/` 和 `clearline-installer/`。当前主路径是 Rust 原生自包含安装器：生成的 `ClearLineSetup.exe` 已内嵌主程序、DeepFilterNet 模型、官方基础版 VB-Audio VB-CABLE zip 包和原生 `clearline-installer-helper.exe`。用户运行这一个 exe 即可安装，不需要安装第三方安装器、PowerShell 模块或 ClearLine 自研驱动测试签名环境。
+
+当前发布后端是 `vb-cable`：
+
+- ClearLine uses VB-Audio VB-CABLE as the virtual audio device.
+- VB-CABLE source: <https://www.vb-cable.com> / <https://vb-audio.com/Cable/>
+- VB-CABLE is donationware and users may support/license it through VB-Audio.
+- ClearLine 输出到 VB-CABLE 播放端点。官方基础版 VB-CABLE 在不同版本中可能显示为 `CABLE Input` 或 `CABLE In 16 Ch`。
+- Discord、微信、QQ、浏览器会议、游戏语音等用户软件请选择录音设备 `CABLE Output`。
+
+说明：这里的“只创建一个设备”指只创建一个 root-enumerated VB-CABLE 驱动设备实例，硬件 ID 为 `VBAudioVACWDM`。Windows 音频栈仍会为同一个驱动实例自动显示播放端点和录音端点；这些 `AudioEndpoint` / `SWD\MMDEVAPI` 条目不是 ClearLine 额外创建的 root 驱动设备。
+
+`clearline-driver/` 中的 ClearLine 自研虚拟音频驱动仍保留，但默认安装流程暂时不安装它；未来拿到 Microsoft 驱动签名后再恢复该后端。
 
 先编译原生安装 helper 并验证安装器 payload 是否完整，不生成安装器：
 
@@ -203,7 +215,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 %ProgramData%\ClearLine\logs\ClearLineSetup-*.log
 ```
 
-日志会记录安装步骤、注册表操作、驱动 helper 的 stdout/stderr，便于定位驱动安装或设备创建失败。
+日志会记录安装步骤、注册表操作、VB-CABLE zip 解压、`pnputil` 输出、单个 VB-CABLE root devnode 创建/复用/绑定结果、驱动 helper 的 stdout/stderr，以及安装后 `CABLE Input` / `CABLE In 16 Ch` 和 `CABLE Output` 检测结果。
 
 安装器运行完成后，可以验证已安装状态：
 
@@ -211,7 +223,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-installed-clearline.ps1
 ```
 
-如果要先跳过设备检查，只验证安装目录和注册表：
+如果要先跳过 VB-CABLE 端点检查，只验证安装目录和注册表：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-installed-clearline.ps1 -SkipDevice
@@ -223,7 +235,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\scripts\verify-uninstalled-clearline.ps1
 ```
 
-当前自包含安装器仍使用现有开发期驱动签名状态。正式公开分发还需要对安装器、主程序和驱动包做生产签名，驱动还需要走 Microsoft 驱动签名流程。
+当前自包含安装器安装的是官方基础版 VB-CABLE 驱动，不需要 Windows TESTSIGNING。正式公开分发仍需要对 ClearLine 安装器和主程序做生产 Authenticode 签名；ClearLine 自研驱动后端恢复前还需要单独完成 Microsoft 驱动签名流程。
 
 检查 Windows Authenticode 签名：
 

@@ -27,18 +27,6 @@ function Get-ClearLineUninstallEntries {
     }
 }
 
-function Assert-ClearLineDevicePresent {
-    $devices = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
-        $_.FriendlyName -like "*ClearLine Virtual Microphone*" -or $_.InstanceId -like "ROOT\CLEARLINEVIRTUALAUDIO*"
-    })
-    if ($devices.Count -eq 0) {
-        throw "ClearLine Virtual Microphone PnP device was not found."
-    }
-    foreach ($device in $devices) {
-        Write-Host "Device: $($device.FriendlyName) [$($device.Status)] $($device.InstanceId)"
-    }
-}
-
 if (-not $AppDir) {
     $AppDir = Join-Path $env:ProgramFiles "ClearLine"
 }
@@ -50,14 +38,13 @@ Assert-File (Join-Path $AppDir "installer\clearline-installer-helper.exe")
 foreach ($name in @("enc.onnx", "erb_dec.onnx", "df_dec.onnx", "config.ini")) {
     Assert-File (Join-Path $AppDir "models\deepfilternet\$name")
 }
-foreach ($name in @("ClearLineVirtualAudio.inf", "TabletAudioSample.sys", "KeywordDetectorContosoAdapter.dll", "clearline.cat")) {
-    Assert-File (Join-Path $AppDir "driver\package\$name")
-}
+Assert-File (Join-Path $AppDir "virtual-audio\vb-cable\VBCABLE_Driver_Pack45.zip")
 
 $helper = Join-Path $AppDir "installer\clearline-installer-helper.exe"
 $helperArgs = @("verify-install", "--app", $AppDir)
-if (-not $SkipDevice) { $helperArgs += "--require-device" }
-Write-Host "Running helper verification: $helper verify-install --app `"$AppDir`"$(@{ $true=' --require-device'; $false='' }[-not $SkipDevice])"
+if (-not $SkipDevice) { $helperArgs += "--require-vb-cable" }
+Write-Host "Running helper verification: $helper verify-install --app `"$AppDir`"$(@{ $true=' --require-vb-cable'; $false='' }[-not $SkipDevice])"
+if (-not $SkipDevice) { Write-Host "Expected VB-CABLE endpoints: CABLE Input or CABLE In 16 Ch / CABLE Output" }
 & $helper @helperArgs
 if ($LASTEXITCODE -ne 0) { throw "clearline-installer-helper verify-install failed with exit code $LASTEXITCODE" }
 
@@ -71,9 +58,5 @@ foreach ($entry in $entries) {
 
 $shortcut = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\ClearLine\ClearLine.url"
 Assert-File $shortcut
-
-if (-not $SkipDevice) {
-    Assert-ClearLineDevicePresent
-}
 
 Write-Host "ClearLine installed verification OK: $AppDir"

@@ -122,13 +122,40 @@ fn resolve_output_device_from_settings(
     saved_name: Option<&str>,
     devices: &[AudioOutputDevice],
 ) -> Option<DeviceId> {
-    resolve_device_id_from_settings(
-        saved_id,
-        saved_name,
-        devices
+    let device_refs = devices
+        .iter()
+        .map(|device| (device.id(), device.name(), device.is_default()))
+        .collect::<Vec<_>>();
+
+    if let Some(saved_id) = saved_id.filter(|value| !value.trim().is_empty()) {
+        if let Some(device) = device_refs
             .iter()
-            .map(|device| (device.id(), device.name(), device.is_default())),
-    )
+            .find(|device| device.0.as_str() == saved_id)
+        {
+            return Some(device.0.clone());
+        }
+    }
+
+    if let Some(saved_name) = saved_name.filter(|value| !value.trim().is_empty()) {
+        if let Some(device) = device_refs.iter().find(|device| device.1 == saved_name) {
+            return Some(device.0.clone());
+        }
+    }
+
+    if saved_id.is_none() && saved_name.is_none() {
+        if let Some(device) = device_refs
+            .iter()
+            .find(|device| is_vb_cable_render_device_name(device.1))
+        {
+            return Some(device.0.clone());
+        }
+    }
+
+    device_refs
+        .iter()
+        .find(|device| device.2)
+        .or_else(|| device_refs.first())
+        .map(|device| device.0.clone())
 }
 
 fn resolve_device_id_from_settings<'a>(
@@ -377,7 +404,7 @@ impl ClearLineApp {
                 .as_ref()
                 .map(|id| id.as_str().to_owned()),
             output_device_name: output.map(|device| device.name().to_owned()),
-            output_target: settings::OUTPUT_TARGET_VIRTUAL_MIC.to_owned(),
+            output_target: settings::OUTPUT_TARGET_VB_CABLE.to_owned(),
             suppressor_mode: suppressor_mode_to_setting(self.suppressor_mode.value()).to_owned(),
             suppression_strength: suppression_strength_to_setting(self.suppression_strength)
                 .to_owned(),
@@ -411,10 +438,16 @@ impl ClearLineApp {
             self.status_message = "启动前请先选择麦克风".to_owned();
             return;
         };
+        let Some(output_device_id) = self.selected_output_device_id.clone() else {
+            self.pipeline.fail("未找到 VB-CABLE 输出端点");
+            self.status_message =
+                "未找到 VB-CABLE 输出端点（CABLE Input 或 CABLE In 16 Ch）。请先安装 VB-CABLE，或重新运行 ClearLine 安装器。".to_owned();
+            return;
+        };
         let mode = self.suppressor_mode.value();
-        let output_label = builtin_virtual_microphone_name();
+        let output_label = vb_cable_render_device_name();
         let model_status = packaged_deepfilter_model_status();
-        let mut config = AudioPipelineConfig::for_virtual_microphone(device_id, mode)
+        let mut config = AudioPipelineConfig::new(device_id, output_device_id, mode)
             .with_suppression_strength(self.suppression_strength)
             .with_wind_noise_reduction(self.wind_noise_reduction_enabled)
             .with_echo_cancellation(self.echo_cancellation_enabled);
@@ -645,11 +678,7 @@ impl ClearLineApp {
     fn sound_settings_card(&mut self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            section_title(
-                ui,
-                "Windows 录音设备",
-                "语音软件请选择 ClearLine Virtual Microphone",
-            );
+            section_title(ui, "Windows 录音设备", "语音软件请选择 CABLE Output");
             ui.add_space(8.0);
             self.default_recording_device_prompt(ui);
         });
@@ -1572,8 +1601,17 @@ fn output_device_label(device: &AudioOutputDevice) -> String {
     }
 }
 
-fn builtin_virtual_microphone_name() -> &'static str {
-    "ClearLine Virtual Microphone"
+fn vb_cable_render_device_name() -> &'static str {
+    "VB-CABLE"
+}
+
+fn is_vb_cable_render_device_name(name: &str) -> bool {
+    let normalized = name.to_ascii_lowercase();
+    (normalized.contains("cable input") || normalized.contains("cable in"))
+        && !normalized.contains("cable-a")
+        && !normalized.contains("cable-b")
+        && !normalized.contains("cable-c")
+        && !normalized.contains("cable-d")
 }
 
 fn default_recording_device_title() -> &'static str {
@@ -1581,7 +1619,7 @@ fn default_recording_device_title() -> &'static str {
 }
 
 fn default_recording_device_message() -> &'static str {
-    "如需让 Discord、微信、QQ、浏览器会议等应用使用降噪后的声音，请在 Windows 中把 ClearLine Virtual Microphone 设为默认录音设备。"
+    "如需让 Discord、微信、QQ、浏览器会议等应用使用降噪后的声音，请在 Windows 中把 CABLE Output 设为默认录音设备。"
 }
 
 fn open_sound_settings_button_label() -> &'static str {
@@ -1761,6 +1799,37 @@ mod tests {
     }
 
     #[test]
+    fn restore_output_device_prefers_cable_input_when_no_saved_device() {
+        let devices = vec![
+            AudioOutputDevice::new("default-out", "Default Speakers", true),
+            AudioOutputDevice::new("cable-out", "CABLE Input", false),
+        ];
+
+        assert_eq!(
+            resolve_output_device_from_settings(None, None, &devices)
+                .unwrap()
+                .as_str(),
+            "cable-out"
+        );
+
+        let devices = vec![
+            AudioOutputDevice::new("default-out", "Default Speakers", true),
+            AudioOutputDevice::new(
+                "cable-out",
+                "CABLE In 16 Ch (VB-Audio Virtual Cable)",
+                false,
+            ),
+        ];
+
+        assert_eq!(
+            resolve_output_device_from_settings(None, None, &devices)
+                .unwrap()
+                .as_str(),
+            "cable-out"
+        );
+    }
+
+    #[test]
     fn app_settings_snapshot_includes_current_choices() {
         let mut app = ClearLineApp::new_without_loading_settings_for_tests();
         app.devices = vec![AudioInputDevice::new("mic-id", "Saved Mic", true)];
@@ -1891,7 +1960,7 @@ mod tests {
     fn default_recording_device_prompt_labels_are_chinese() {
         assert_eq!(default_recording_device_title(), "Windows 默认录音设备");
         assert!(default_recording_device_message().contains("默认录音设备"));
-        assert!(default_recording_device_message().contains("ClearLine Virtual Microphone"));
+        assert!(default_recording_device_message().contains("CABLE Output"));
         assert_eq!(open_sound_settings_button_label(), "打开声音设置");
     }
 
@@ -2032,16 +2101,19 @@ mod tests {
     }
 
     #[test]
-    fn app_start_source_uses_builtin_virtual_microphone_output() {
+    fn app_start_source_uses_vb_cable_output_device() {
         let source = include_str!("main.rs");
-        let legacy_config_builder = [
+        let expected_config_builder = [
             "AudioPipelineConfig::new",
             "(device_id, output_device_id, mode)",
         ]
         .concat();
+        let legacy_virtual_builder = ["AudioPipelineConfig::for_", "virtual_microphone"].concat();
+        let legacy_device_name = ["ClearLine", " Virtual Microphone"].concat();
 
-        assert!(source.contains("AudioPipelineConfig::for_virtual_microphone"));
-        assert!(!source.contains(&legacy_config_builder));
+        assert!(source.contains(&expected_config_builder));
+        assert!(!source.contains(&legacy_virtual_builder));
+        assert!(!source.contains(&legacy_device_name));
     }
 
     #[test]

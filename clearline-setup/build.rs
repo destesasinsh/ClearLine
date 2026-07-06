@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 struct PayloadSpec {
-    relative_path: &'static str,
+    relative_path: String,
     source_path: PathBuf,
 }
 
@@ -32,13 +32,13 @@ fn main() {
                 .join("clearline-installer-helper.exe")
         });
 
-    let payloads = vec![
+    let mut payloads = vec![
         PayloadSpec {
-            relative_path: "ClearLine.exe",
+            relative_path: "ClearLine.exe".to_owned(),
             source_path: repo_root.join("dist").join("ClearLine.exe"),
         },
         PayloadSpec {
-            relative_path: "models/deepfilternet/enc.onnx",
+            relative_path: "models/deepfilternet/enc.onnx".to_owned(),
             source_path: repo_root
                 .join("dist")
                 .join("models")
@@ -46,7 +46,7 @@ fn main() {
                 .join("enc.onnx"),
         },
         PayloadSpec {
-            relative_path: "models/deepfilternet/erb_dec.onnx",
+            relative_path: "models/deepfilternet/erb_dec.onnx".to_owned(),
             source_path: repo_root
                 .join("dist")
                 .join("models")
@@ -54,7 +54,7 @@ fn main() {
                 .join("erb_dec.onnx"),
         },
         PayloadSpec {
-            relative_path: "models/deepfilternet/df_dec.onnx",
+            relative_path: "models/deepfilternet/df_dec.onnx".to_owned(),
             source_path: repo_root
                 .join("dist")
                 .join("models")
@@ -62,7 +62,7 @@ fn main() {
                 .join("df_dec.onnx"),
         },
         PayloadSpec {
-            relative_path: "models/deepfilternet/config.ini",
+            relative_path: "models/deepfilternet/config.ini".to_owned(),
             source_path: repo_root
                 .join("dist")
                 .join("models")
@@ -70,7 +70,7 @@ fn main() {
                 .join("config.ini"),
         },
         PayloadSpec {
-            relative_path: "models/deepfilternet/source.json",
+            relative_path: "models/deepfilternet/source.json".to_owned(),
             source_path: repo_root
                 .join("dist")
                 .join("models")
@@ -78,42 +78,19 @@ fn main() {
                 .join("source.json"),
         },
         PayloadSpec {
-            relative_path: "driver/package/ClearLineVirtualAudio.inf",
-            source_path: repo_root
-                .join("clearline-driver")
-                .join("artifacts")
-                .join("package")
-                .join("ClearLineVirtualAudio.inf"),
-        },
-        PayloadSpec {
-            relative_path: "driver/package/TabletAudioSample.sys",
-            source_path: repo_root
-                .join("clearline-driver")
-                .join("artifacts")
-                .join("package")
-                .join("TabletAudioSample.sys"),
-        },
-        PayloadSpec {
-            relative_path: "driver/package/KeywordDetectorContosoAdapter.dll",
-            source_path: repo_root
-                .join("clearline-driver")
-                .join("artifacts")
-                .join("package")
-                .join("KeywordDetectorContosoAdapter.dll"),
-        },
-        PayloadSpec {
-            relative_path: "driver/package/clearline.cat",
-            source_path: repo_root
-                .join("clearline-driver")
-                .join("artifacts")
-                .join("package")
-                .join("clearline.cat"),
-        },
-        PayloadSpec {
-            relative_path: "installer/clearline-installer-helper.exe",
+            relative_path: "installer/clearline-installer-helper.exe".to_owned(),
             source_path: helper_exe,
         },
     ];
+
+    let vb_cable_zip = repo_root
+        .join("third_party")
+        .join("vb-cable")
+        .join("VBCABLE_Driver_Pack45.zip");
+    payloads.push(PayloadSpec {
+        relative_path: "virtual-audio/vb-cable/VBCABLE_Driver_Pack45.zip".to_owned(),
+        source_path: vb_cable_zip,
+    });
 
     let mut generated = String::from(
         "pub struct PayloadFile { pub relative_path: &'static str, pub bytes: &'static [u8] }\n\npub static PAYLOAD_FILES: &[PayloadFile] = &[\n",
@@ -127,7 +104,7 @@ fn main() {
         if !payload.source_path.is_file() {
             missing.push(format!(
                 "{} <- {}",
-                payload.relative_path,
+                payload.relative_path.as_str(),
                 payload.source_path.display()
             ));
             continue;

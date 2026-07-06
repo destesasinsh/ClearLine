@@ -9,6 +9,7 @@ build = "build.rs"
 
 [dependencies]
 anyhow.workspace = true
+zip = { version = "6.0.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

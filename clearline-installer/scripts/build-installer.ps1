@@ -32,9 +32,7 @@ Assert-File (Join-Path $RepoRoot "dist\ClearLine.exe")
 foreach ($name in @("enc.onnx", "erb_dec.onnx", "df_dec.onnx", "config.ini")) {
     Assert-File (Join-Path $RepoRoot "dist\models\deepfilternet\$name")
 }
-foreach ($name in @("ClearLineVirtualAudio.inf", "TabletAudioSample.sys", "KeywordDetectorContosoAdapter.dll", "clearline.cat")) {
-    Assert-File (Join-Path $RepoRoot "clearline-driver\artifacts\package\$name")
-}
+Assert-File (Join-Path $RepoRoot "third_party\vb-cable\VBCABLE_Driver_Pack45.zip")
 Assert-File $HelperExe
 Assert-File $ArtifactVerifier
 

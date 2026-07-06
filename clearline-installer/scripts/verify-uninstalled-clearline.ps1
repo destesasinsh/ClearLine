@@ -17,12 +17,6 @@ function Get-ClearLineUninstallEntries {
     }
 }
 
-function Get-ClearLinePnpDevices {
-    @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
-        $_.FriendlyName -like "*ClearLine Virtual Microphone*" -or $_.InstanceId -like "ROOT\CLEARLINEVIRTUALAUDIO*"
-    })
-}
-
 if (-not $AppDir) {
     $AppDir = Join-Path $env:ProgramFiles "ClearLine"
 }
@@ -43,14 +37,6 @@ $entries = @(Get-ClearLineUninstallEntries)
 if ($entries.Count -gt 0) {
     foreach ($entry in $entries) { Write-Host "Residual UninstallString: $($entry.UninstallString)" }
     throw "ClearLine uninstall registry entry still exists."
-}
-
-$devices = @(Get-ClearLinePnpDevices)
-if ($devices.Count -gt 0) {
-    foreach ($device in $devices) {
-        Write-Host "Residual device: $($device.FriendlyName) [$($device.Status)] $($device.InstanceId)"
-    }
-    throw "ClearLine Virtual Microphone PnP device still exists after uninstall."
 }
 
 Write-Host "ClearLine uninstall verification OK: $AppDir"
