@@ -13,7 +13,7 @@ pub use device::{
 };
 pub use echo::{
     run_echo_canceller_on_fixture, EchoCanceller, EchoCancellerBackend, EchoCancellerRuntimeInfo,
-    EchoReductionMetrics, GeneratedEchoFixture, NoopEchoCanceller,
+    EchoReductionMetrics, GeneratedEchoFixture, NoopEchoCanceller, RealtimeAecProbeReport,
 };
 #[cfg(feature = "aec")]
 pub use echo::{Aec3EchoCanceller, Aec3EchoWorker};

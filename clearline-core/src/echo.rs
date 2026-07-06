@@ -416,6 +416,93 @@ impl EchoReductionMetrics {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RealtimeAecProbeReport {
+    backend: EchoCancellerBackend,
+    processed_frames: u64,
+    capture_level: f32,
+    reference_level: f32,
+    reference_missing_frames: u64,
+}
+
+impl RealtimeAecProbeReport {
+    pub fn new(backend: EchoCancellerBackend) -> Self {
+        Self {
+            backend,
+            processed_frames: 0,
+            capture_level: 0.0,
+            reference_level: 0.0,
+            reference_missing_frames: 0,
+        }
+    }
+
+    pub fn with_processed_frames(mut self, processed_frames: u64) -> Self {
+        self.processed_frames = processed_frames;
+        self
+    }
+
+    pub fn with_capture_level(mut self, capture_level: f32) -> Self {
+        self.capture_level = capture_level.clamp(0.0, 1.0);
+        self
+    }
+
+    pub fn with_reference_level(mut self, reference_level: f32) -> Self {
+        self.reference_level = reference_level.clamp(0.0, 1.0);
+        self
+    }
+
+    pub fn with_missing_reference_frames(mut self, reference_missing_frames: u64) -> Self {
+        self.reference_missing_frames = reference_missing_frames;
+        self
+    }
+
+    pub fn backend(&self) -> EchoCancellerBackend {
+        self.backend
+    }
+
+    pub fn processed_frames(&self) -> u64 {
+        self.processed_frames
+    }
+
+    pub fn capture_level(&self) -> f32 {
+        self.capture_level
+    }
+
+    pub fn reference_level(&self) -> f32 {
+        self.reference_level
+    }
+
+    pub fn reference_missing_frames(&self) -> u64 {
+        self.reference_missing_frames
+    }
+
+    pub fn has_processed_audio(&self) -> bool {
+        self.processed_frames > 0
+    }
+
+    pub fn has_reference_audio(&self, threshold: f32) -> bool {
+        self.reference_level >= threshold.max(0.0)
+    }
+
+    pub fn summary_line(&self) -> String {
+        format!(
+            "backend={} processed_frames={} capture_level={:.4} reference_level={:.4} missing_reference_frames={}",
+            backend_label(self.backend),
+            self.processed_frames,
+            self.capture_level,
+            self.reference_level,
+            self.reference_missing_frames
+        )
+    }
+}
+
+fn backend_label(backend: EchoCancellerBackend) -> &'static str {
+    match backend {
+        EchoCancellerBackend::Disabled => "Disabled",
+        EchoCancellerBackend::Aec3 => "AEC3",
+    }
+}
+
 fn absolute_correlation(a: &[f32], b: &[f32]) -> f32 {
     let len = a.len().min(b.len());
     if len == 0 {
@@ -534,5 +621,20 @@ mod tests {
         assert!(metrics.input_echo_correlation() > 0.99);
         assert!(metrics.output_echo_correlation() > 0.99);
         assert!(metrics.echo_power_reduction_db() > 11.0);
+    }
+
+    #[test]
+    fn realtime_aec_probe_report_flags_processed_reference_audio() {
+        let report = RealtimeAecProbeReport::new(EchoCancellerBackend::Aec3)
+            .with_processed_frames(24)
+            .with_capture_level(0.04)
+            .with_reference_level(0.08)
+            .with_missing_reference_frames(3);
+
+        assert!(report.has_processed_audio());
+        assert!(report.has_reference_audio(0.01));
+        assert_eq!(report.processed_frames(), 24);
+        assert_eq!(report.reference_missing_frames(), 3);
+        assert!(report.summary_line().contains("AEC3"));
     }
 }

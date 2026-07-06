@@ -75,6 +75,16 @@ cargo test -p clearline-core --features aec --test aec_challenge_fixture -- --ig
 
 当前验收阈值：AEC 输出相对 nearend target 的残差至少改善 1 dB，且输出与 farend 的相关性低于输入。通过该离线验证后，再进入 ClearLine 实时管线集成。
 
+### AEC 回音消除实时探针
+
+在 Windows 上播放任意系统音频，同时保持默认麦克风可用，然后运行：
+
+```powershell
+cargo run -p clearline-core --features aec --example probe_realtime_aec
+```
+
+预期输出：10 秒内持续打印 `processed_frames`，`reference_level` 在系统音频播放时应高于 0，最后打印 `ClearLine realtime AEC probe OK`。这个命令用于验证“默认播放设备 loopback 参考音频 + 默认麦克风输入 + AEC3 worker”能在线跑通，不用于听感验收。
+
 ## 开发命令
 
 格式化：
