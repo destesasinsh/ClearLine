@@ -4,19 +4,18 @@ mod settings;
 mod windows_settings;
 
 use std::{
-    fs,
-    path::Path,
+    env, fs,
+    path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 #[cfg(test)]
 use clearline_core::AudioOutputTarget;
 use clearline_core::{
     AudioFrameFormat, AudioInputDevice, AudioOutputDevice, AudioPipeline, AudioPipelineConfig,
-    ClearLineBufferStatus, ClearLineError, CpalDeviceEnumerator, DeepFilterNetModelBundle,
-    DeviceEnumerator, DeviceId, PipelineMetrics, PipelineRuntimeInfo, PipelineState,
-    SuppressionStrength, SuppressorMode, VirtualMicControl,
+    ClearLineError, CpalDeviceEnumerator, DeepFilterNetModelBundle, DeviceEnumerator, DeviceId,
+    PipelineMetrics, PipelineRuntimeInfo, PipelineState, SuppressionStrength, SuppressorMode,
 };
 use eframe::egui;
 use egui::{Color32, FontData, FontDefinitions, FontFamily, RichText, Stroke, Vec2};
@@ -28,7 +27,8 @@ use settings::{
 const WINDOW_SCALE: f32 = 1.3;
 const BASE_INITIAL_WINDOW_SIZE: [f32; 2] = [920.0, 560.0];
 const BASE_MINIMUM_WINDOW_SIZE: [f32; 2] = [760.0, 480.0];
-const VIRTUAL_MIC_STATUS_POLL_INTERVAL: Duration = Duration::from_millis(700);
+const PACKAGED_DEEPFILTER_MODEL_DIR: &str = "models/deepfilternet";
+const DEEPFILTER_MODEL_DIR_ENV: &str = "CLEARLINE_DF_MODEL_DIR";
 
 fn main() -> eframe::Result {
     let native_options = eframe::NativeOptions {
@@ -73,13 +73,10 @@ struct ClearLineApp {
     suppressor_mode: SuppressorModeSelection,
     suppression_strength: SuppressionStrength,
     wind_noise_reduction_enabled: bool,
-    deepfilter_model_dir: String,
     selected_tab: AppTab,
     pipeline: AudioPipeline,
     input_level: f32,
     status_message: String,
-    virtual_mic_status: VirtualMicUiStatus,
-    last_virtual_mic_status_poll: Option<Instant>,
     settings_store: Option<SettingsStore>,
     pending_settings: Option<PersistedSettings>,
     settings_loaded: bool,
@@ -106,46 +103,6 @@ impl SuppressorModeSelection {
     fn value(self) -> SuppressorMode {
         self.0
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct VirtualMicStatusSnapshot {
-    capacity_bytes: u32,
-    readable_bytes: u32,
-    total_written_bytes: u64,
-    total_read_bytes: u64,
-    overflow_count: u64,
-    underrun_count: u64,
-}
-
-impl VirtualMicStatusSnapshot {
-    fn fill_ratio(self) -> f32 {
-        if self.capacity_bytes == 0 {
-            0.0
-        } else {
-            (self.readable_bytes as f32 / self.capacity_bytes as f32).clamp(0.0, 1.0)
-        }
-    }
-}
-
-impl From<ClearLineBufferStatus> for VirtualMicStatusSnapshot {
-    fn from(status: ClearLineBufferStatus) -> Self {
-        Self {
-            capacity_bytes: status.capacity_bytes(),
-            readable_bytes: status.readable_bytes(),
-            total_written_bytes: status.total_written_bytes(),
-            total_read_bytes: status.total_read_bytes(),
-            overflow_count: status.overflow_count(),
-            underrun_count: status.underrun_count(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum VirtualMicUiStatus {
-    Unknown,
-    Ready(VirtualMicStatusSnapshot),
-    Error(String),
 }
 
 fn user_selectable_suppressor_modes() -> [SuppressorMode; 2] {
@@ -264,13 +221,10 @@ impl ClearLineApp {
             suppressor_mode: SuppressorModeSelection(default_suppressor_mode()),
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
-            deepfilter_model_dir: String::new(),
             selected_tab: default_app_tab(),
             pipeline: AudioPipeline::new(),
             input_level: 0.0,
             status_message,
-            virtual_mic_status: VirtualMicUiStatus::Unknown,
-            last_virtual_mic_status_poll: None,
             settings_store,
             pending_settings,
             settings_loaded,
@@ -380,7 +334,6 @@ impl ClearLineApp {
         self.suppression_strength =
             suppression_strength_from_setting(&settings.suppression_strength);
         self.wind_noise_reduction_enabled = settings.wind_noise_reduction_enabled;
-        self.deepfilter_model_dir = settings.deepfilter_model_dir.clone();
 
         self.selected_device_id = resolve_input_device_from_settings(
             settings.input_device_id.as_deref(),
@@ -431,7 +384,7 @@ impl ClearLineApp {
             suppression_strength: suppression_strength_to_setting(self.suppression_strength)
                 .to_owned(),
             wind_noise_reduction_enabled: self.wind_noise_reduction_enabled,
-            deepfilter_model_dir: self.deepfilter_model_dir.clone(),
+            deepfilter_model_dir: String::new(),
         }
     }
 
@@ -461,18 +414,21 @@ impl ClearLineApp {
         };
         let mode = self.suppressor_mode.value();
         let output_label = builtin_virtual_microphone_name();
-        let model_warning = deepfilter_startup_warning(mode, &self.deepfilter_model_dir);
+        let model_status = packaged_deepfilter_model_status();
+        let model_warning = deepfilter_startup_warning(mode, &model_status);
         let mut config = AudioPipelineConfig::for_virtual_microphone(device_id, mode)
             .with_suppression_strength(self.suppression_strength)
             .with_wind_noise_reduction(self.wind_noise_reduction_enabled);
         if mode == SuppressorMode::HighQuality {
-            if let Some(bundle) = deepfilter_model_bundle_for_pipeline(&self.deepfilter_model_dir) {
+            if let Some(bundle) = deepfilter_model_bundle_for_pipeline() {
                 config = config.with_deepfilternet_model_bundle(bundle);
             }
         }
         let uses_deepfilter_model = config.deepfilternet_model_bundle().is_some();
         let selected_mode_label = if uses_deepfilter_model {
             "高质量降噪（DeepFilterNet 模型）".to_owned()
+        } else if mode == SuppressorMode::HighQuality {
+            "高质量降噪（RNNoise 回退）".to_owned()
         } else {
             mode_label(mode).to_owned()
         };
@@ -501,23 +457,6 @@ impl ClearLineApp {
 
     fn sync_pipeline_level(&mut self) {
         self.input_level = self.pipeline.input_level();
-        self.sync_virtual_mic_status();
-    }
-
-    fn sync_virtual_mic_status(&mut self) {
-        let now = Instant::now();
-        let should_poll = self
-            .last_virtual_mic_status_poll
-            .is_none_or(|last| now.duration_since(last) >= VIRTUAL_MIC_STATUS_POLL_INTERVAL);
-        if !should_poll {
-            return;
-        }
-
-        self.last_virtual_mic_status_poll = Some(now);
-        self.virtual_mic_status = match VirtualMicControl::new().buffer_status() {
-            Ok(status) => VirtualMicUiStatus::Ready(status.into()),
-            Err(error) => VirtualMicUiStatus::Error(error.to_string()),
-        };
     }
 }
 
@@ -565,11 +504,9 @@ impl ClearLineApp {
             });
 
             columns[1].vertical(|ui| {
-                self.virtual_microphone_card(ui);
+                self.sound_settings_card(ui);
                 ui.add_space(12.0);
                 self.level_card(ui);
-                ui.add_space(12.0);
-                self.status_card(ui);
             });
         });
     }
@@ -707,98 +644,53 @@ impl ClearLineApp {
         });
     }
 
-    fn virtual_microphone_card(&mut self, ui: &mut egui::Ui) {
+    fn sound_settings_card(&mut self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             section_title(
                 ui,
-                "输出虚拟麦克风",
-                "处理后的声音固定写入 ClearLine Virtual Microphone",
+                "Windows 录音设备",
+                "语音软件请选择 ClearLine Virtual Microphone",
             );
             ui.add_space(8.0);
-
-            info_row(ui, "设备", builtin_virtual_microphone_name());
-            ui.add_space(6.0);
-            info_row(
-                ui,
-                "驱动",
-                virtual_mic_status_label(&self.virtual_mic_status),
-            );
-
-            match &self.virtual_mic_status {
-                VirtualMicUiStatus::Ready(status) => {
-                    ui.add_space(8.0);
-                    ios_progress_bar(ui, status.fill_ratio());
-                    ui.add_space(8.0);
-                    info_row(ui, "缓冲", virtual_mic_buffer_text(status));
-                    ui.add_space(6.0);
-                    info_row(ui, "写入 / 读取", virtual_mic_io_text(status));
-                    ui.add_space(6.0);
-                    info_row(ui, "欠载 / 溢出", virtual_mic_health_text(status));
-                }
-                VirtualMicUiStatus::Error(message) => {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(virtual_mic_error_text(message))
-                            .size(13.0)
-                            .color(ios_red()),
-                    );
-                }
-                VirtualMicUiStatus::Unknown => {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("正在检测虚拟麦克风驱动状态")
-                            .size(13.0)
-                            .color(ios_secondary_text()),
-                    );
-                }
-            }
-
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(10.0);
             self.default_recording_device_prompt(ui);
         });
     }
 
     fn default_recording_device_prompt(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new(default_recording_device_title())
-                        .size(14.0)
-                        .strong()
-                        .color(ios_text()),
-                );
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(default_recording_device_message())
-                        .size(13.0)
-                        .color(ios_secondary_text()),
-                );
-            });
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new(open_sound_settings_button_label()).color(ios_blue()),
-                        )
-                        .fill(ios_control_fill())
-                        .stroke(Stroke::NONE)
-                        .corner_radius(12)
-                        .min_size(Vec2::new(112.0, 30.0)),
+        ui.vertical(|ui| {
+            ui.label(
+                RichText::new(default_recording_device_title())
+                    .size(14.0)
+                    .strong()
+                    .color(ios_text()),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(default_recording_device_message())
+                    .size(13.0)
+                    .color(ios_secondary_text()),
+            );
+            ui.add_space(10.0);
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new(open_sound_settings_button_label()).color(ios_blue()),
                     )
-                    .clicked()
-                {
-                    match windows_settings::open_sound_settings() {
-                        Ok(()) => self.status_message = sound_settings_opened_status().to_owned(),
-                        Err(error) => {
-                            self.status_message = sound_settings_open_failed_status(error);
-                        }
+                    .fill(ios_control_fill())
+                    .stroke(Stroke::NONE)
+                    .corner_radius(12)
+                    .min_size(Vec2::new(132.0, 32.0)),
+                )
+                .clicked()
+            {
+                match windows_settings::open_sound_settings() {
+                    Ok(()) => self.status_message = sound_settings_opened_status().to_owned(),
+                    Err(error) => {
+                        self.status_message = sound_settings_open_failed_status(error);
                     }
                 }
-            });
+            }
         });
     }
 
@@ -806,7 +698,7 @@ impl ClearLineApp {
         card_frame().show(ui, |ui| {
             let is_running = self.pipeline.state().is_running();
             ui.set_min_width(ui.available_width());
-            section_title(ui, "降噪模式", "选择算法，并按需要启用抗风噪前处理");
+            section_title(ui, "降噪模式", mode_card_subtitle());
             ui.add_space(10.0);
 
             ui.horizontal(|ui| {
@@ -905,46 +797,6 @@ impl ClearLineApp {
                     .color(ios_secondary_text()),
                 );
             });
-
-            ui.add_space(14.0);
-            ui.separator();
-            ui.add_space(12.0);
-            ui.label(
-                RichText::new("DeepFilterNet 模型目录")
-                    .size(13.0)
-                    .strong()
-                    .color(ios_secondary_text()),
-            );
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new("可选配置：高质量模式会加载并调用该 ONNX 模型包")
-                    .size(13.0)
-                    .color(ios_secondary_text()),
-            );
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let edit_width = (ui.available_width() - 82.0).max(240.0);
-                let response = ui.add_enabled(
-                    !is_running,
-                    egui::TextEdit::singleline(&mut self.deepfilter_model_dir)
-                        .hint_text(r"C:\Models\DeepFilterNet")
-                        .desired_width(edit_width),
-                );
-                if response.changed() {
-                    self.save_settings_after_user_change();
-                }
-                let clear_button = egui::Button::new(RichText::new("清空").color(ios_blue()))
-                    .fill(ios_control_fill())
-                    .stroke(Stroke::NONE)
-                    .corner_radius(12)
-                    .min_size(Vec2::new(64.0, 30.0));
-                if ui.add_enabled(!is_running, clear_button).clicked() {
-                    self.deepfilter_model_dir.clear();
-                    self.save_settings_after_user_change();
-                }
-            });
-            ui.add_space(6.0);
-            deepfilter_model_status_pill(ui, &self.deepfilter_model_dir);
         });
     }
 
@@ -1017,7 +869,7 @@ impl ClearLineApp {
             info_row(
                 ui,
                 "DeepFilterNet",
-                deepfilter_model_status_label(&self.deepfilter_model_dir),
+                packaged_deepfilter_model_status_label(),
             );
             ui.add_space(6.0);
             info_row(ui, "版本", build_info_label(BuildInfo::current()));
@@ -1137,12 +989,14 @@ fn card_frame() -> egui::Frame {
 
 fn section_title(ui: &mut egui::Ui, title: &str, subtitle: &str) {
     ui.label(RichText::new(title).size(16.0).strong().color(ios_text()));
-    ui.add_space(2.0);
-    ui.label(
-        RichText::new(subtitle)
-            .size(13.0)
-            .color(ios_secondary_text()),
-    );
+    if !subtitle.is_empty() {
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(subtitle)
+                .size(13.0)
+                .color(ios_secondary_text()),
+        );
+    }
 }
 
 fn info_row(ui: &mut egui::Ui, label: &str, value: impl AsRef<str>) {
@@ -1394,87 +1248,95 @@ enum DeepFilterModelUiStatus {
     Invalid(String),
 }
 
-fn deepfilter_model_status(path: &str) -> DeepFilterModelUiStatus {
-    let path = path.trim();
-    if path.is_empty() {
+fn packaged_deepfilter_model_dir() -> Option<PathBuf> {
+    let env_value = env::var_os(DEEPFILTER_MODEL_DIR_ENV)
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty());
+    if env_value.is_some() {
+        return env_value;
+    }
+
+    env::current_exe()
+        .ok()
+        .map(|exe_path| packaged_deepfilter_model_dir_for_exe(&exe_path))
+}
+
+fn packaged_deepfilter_model_dir_for_exe(exe_path: &Path) -> PathBuf {
+    exe_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(PACKAGED_DEEPFILTER_MODEL_DIR)
+}
+
+fn packaged_deepfilter_model_status() -> DeepFilterModelUiStatus {
+    packaged_deepfilter_model_dir()
+        .map(|path| deepfilter_model_status(&path))
+        .unwrap_or(DeepFilterModelUiStatus::NotConfigured)
+}
+
+fn packaged_deepfilter_model_status_label() -> String {
+    match packaged_deepfilter_model_status() {
+        DeepFilterModelUiStatus::NotConfigured => {
+            "未找到随程序打包的模型，将回退到 RNNoise".to_owned()
+        }
+        status => deepfilter_model_status_label(status),
+    }
+}
+
+fn deepfilter_model_status(path: impl AsRef<Path>) -> DeepFilterModelUiStatus {
+    let path = path.as_ref();
+    if path.as_os_str().is_empty() {
         return DeepFilterModelUiStatus::NotConfigured;
     }
 
     match DeepFilterNetModelBundle::from_dir(path) {
         Ok(_) => DeepFilterModelUiStatus::Valid,
         Err(ClearLineError::ModelAssetMissing { path }) => {
-            DeepFilterModelUiStatus::MissingAsset(model_asset_filename(&path))
+            DeepFilterModelUiStatus::MissingAsset(model_asset_filename(Path::new(&path)))
         }
         Err(error) => DeepFilterModelUiStatus::Invalid(error.to_string()),
     }
 }
 
-fn deepfilter_model_status_label(path: &str) -> String {
-    match deepfilter_model_status(path) {
-        DeepFilterModelUiStatus::NotConfigured => "未配置模型目录".to_owned(),
-        DeepFilterModelUiStatus::Valid => {
-            "模型包有效：3 个 ONNX 文件和 config.ini 已找到".to_owned()
+fn deepfilter_model_status_label(status: DeepFilterModelUiStatus) -> String {
+    match status {
+        DeepFilterModelUiStatus::NotConfigured => "未找到模型目录".to_owned(),
+        DeepFilterModelUiStatus::Valid => "打包模型可用：DeepFilterNet".to_owned(),
+        DeepFilterModelUiStatus::MissingAsset(filename) => {
+            format!("打包模型不完整：缺少 {filename}")
         }
-        DeepFilterModelUiStatus::MissingAsset(filename) => format!("缺少模型文件：{filename}"),
-        DeepFilterModelUiStatus::Invalid(message) => format!("模型目录无效：{message}"),
+        DeepFilterModelUiStatus::Invalid(message) => format!("打包模型无效：{message}"),
     }
 }
 
-fn deepfilter_model_bundle_for_pipeline(path: &str) -> Option<DeepFilterNetModelBundle> {
-    let path = path.trim();
-    if path.is_empty() {
-        return None;
-    }
-
-    DeepFilterNetModelBundle::from_dir(path).ok()
+fn deepfilter_model_bundle_for_pipeline() -> Option<DeepFilterNetModelBundle> {
+    packaged_deepfilter_model_dir().and_then(|path| DeepFilterNetModelBundle::from_dir(path).ok())
 }
 
-fn deepfilter_startup_warning(mode: SuppressorMode, path: &str) -> Option<String> {
-    if mode != SuppressorMode::HighQuality || path.trim().is_empty() {
+fn deepfilter_startup_warning(
+    mode: SuppressorMode,
+    status: &DeepFilterModelUiStatus,
+) -> Option<String> {
+    if mode != SuppressorMode::HighQuality {
         return None;
     }
 
-    match deepfilter_model_status(path) {
+    match status {
         DeepFilterModelUiStatus::Valid | DeepFilterModelUiStatus::NotConfigured => None,
         DeepFilterModelUiStatus::MissingAsset(filename) => Some(format!(
-            "高质量模型不可用，已回退到 RNNoise：缺少模型文件 {filename}"
+            "随程序打包的高质量模型不完整，已回退到 RNNoise：缺少 {filename}"
         )),
-        DeepFilterModelUiStatus::Invalid(message) => {
-            Some(format!("高质量模型不可用，已回退到 RNNoise：{message}"))
-        }
+        DeepFilterModelUiStatus::Invalid(message) => Some(format!(
+            "随程序打包的高质量模型不可用，已回退到 RNNoise：{message}"
+        )),
     }
 }
 
-fn model_asset_filename(path: &str) -> String {
-    Path::new(path)
-        .file_name()
+fn model_asset_filename(path: &Path) -> String {
+    path.file_name()
         .and_then(|filename| filename.to_str())
-        .unwrap_or(path)
+        .unwrap_or_else(|| path.to_str().unwrap_or("unknown"))
         .to_owned()
-}
-
-fn deepfilter_model_status_pill(ui: &mut egui::Ui, path: &str) {
-    let status = deepfilter_model_status(path);
-    let (fill, text_color) = match status {
-        DeepFilterModelUiStatus::NotConfigured => (ios_control_fill(), ios_secondary_text()),
-        DeepFilterModelUiStatus::Valid => (Color32::from_rgb(225, 247, 232), ios_green()),
-        DeepFilterModelUiStatus::MissingAsset(_) | DeepFilterModelUiStatus::Invalid(_) => {
-            (Color32::from_rgb(255, 235, 234), ios_red())
-        }
-    };
-
-    egui::Frame::NONE
-        .fill(fill)
-        .corner_radius(13)
-        .inner_margin(egui::Margin::symmetric(10, 5))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(deepfilter_model_status_label(path))
-                    .size(13.0)
-                    .strong()
-                    .color(text_color),
-            );
-        });
 }
 
 fn backend_name_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
@@ -1644,42 +1506,6 @@ fn builtin_virtual_microphone_name() -> &'static str {
     "ClearLine Virtual Microphone"
 }
 
-fn virtual_mic_status_label(status: &VirtualMicUiStatus) -> &'static str {
-    match status {
-        VirtualMicUiStatus::Unknown => "检测中",
-        VirtualMicUiStatus::Ready(_) => "可用",
-        VirtualMicUiStatus::Error(_) => "不可用",
-    }
-}
-
-fn virtual_mic_buffer_text(status: &VirtualMicStatusSnapshot) -> String {
-    if status.capacity_bytes == 0 {
-        "未运行".to_owned()
-    } else {
-        format!(
-            "{} / {}（{:.0}%）",
-            status.readable_bytes,
-            status.capacity_bytes,
-            status.fill_ratio() * 100.0
-        )
-    }
-}
-
-fn virtual_mic_io_text(status: &VirtualMicStatusSnapshot) -> String {
-    format!(
-        "{} / {} bytes",
-        status.total_written_bytes, status.total_read_bytes
-    )
-}
-
-fn virtual_mic_health_text(status: &VirtualMicStatusSnapshot) -> String {
-    format!("{} / {}", status.underrun_count, status.overflow_count)
-}
-
-fn virtual_mic_error_text(message: &str) -> String {
-    format!("驱动不可用：{message}")
-}
-
 fn default_recording_device_title() -> &'static str {
     "Windows 默认录音设备"
 }
@@ -1702,6 +1528,10 @@ fn sound_settings_open_failed_status(error: impl std::fmt::Display) -> String {
 
 fn running_lock_hint() -> &'static str {
     "运行中需停止后修改"
+}
+
+fn mode_card_subtitle() -> &'static str {
+    ""
 }
 
 fn mode_label(mode: SuppressorMode) -> &'static str {
@@ -1786,10 +1616,6 @@ fn ios_blue() -> Color32 {
 
 fn ios_red() -> Color32 {
     Color32::from_rgb(255, 59, 48)
-}
-
-fn ios_green() -> Color32 {
-    Color32::from_rgb(52, 199, 89)
 }
 
 #[cfg(test)]
@@ -1886,7 +1712,6 @@ mod tests {
         app.suppressor_mode = SuppressorModeSelection(SuppressorMode::HighQuality);
         app.suppression_strength = clearline_core::SuppressionStrength::Strong;
         app.wind_noise_reduction_enabled = true;
-        app.deepfilter_model_dir = r"E:\Dev\模型onnx".to_owned();
 
         let settings = app.persisted_settings_snapshot();
 
@@ -1897,7 +1722,10 @@ mod tests {
         assert_eq!(settings.suppressor_mode, settings::MODE_HIGH_QUALITY);
         assert_eq!(settings.suppression_strength, settings::STRENGTH_STRONG);
         assert!(settings.wind_noise_reduction_enabled);
-        assert_eq!(settings.deepfilter_model_dir, r"E:\Dev\模型onnx");
+        assert!(
+            settings.deepfilter_model_dir.is_empty(),
+            "DeepFilterNet 模型目录由安装包提供，不再保存 UI 手填路径"
+        );
     }
 
     #[test]
@@ -1939,7 +1767,6 @@ mod tests {
             clearline_core::SuppressionStrength::Gentle
         );
         assert!(app.wind_noise_reduction_enabled);
-        assert_eq!(app.deepfilter_model_dir, r"E:\Dev\模型onnx");
         assert!(app.pending_settings.is_none());
     }
 
@@ -1957,14 +1784,13 @@ mod tests {
         app.output_devices = vec![AudioOutputDevice::new("out-id", "Saved Output", true)];
         app.selected_device_id = Some(DeviceId::new("mic-id"));
         app.selected_output_device_id = Some(DeviceId::new("out-id"));
-        app.deepfilter_model_dir = r"E:\Dev\模型onnx".to_owned();
 
         app.save_settings_after_user_change();
 
         let loaded = SettingsStore::from_path(path).load().unwrap().unwrap();
         assert_eq!(loaded.input_device_id.as_deref(), Some("mic-id"));
         assert_eq!(loaded.output_device_id.as_deref(), Some("out-id"));
-        assert_eq!(loaded.deepfilter_model_dir, r"E:\Dev\模型onnx");
+        assert!(loaded.deepfilter_model_dir.is_empty());
     }
 
     #[test]
@@ -1999,11 +1825,15 @@ mod tests {
     #[test]
     fn runtime_sensitive_controls_are_disabled_in_source() {
         let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
 
-        assert!(source.contains("ui.add_enabled_ui(!is_running, |ui|"));
-        assert!(source.contains("ui.add_enabled(!is_running, button)"));
-        assert!(source.contains("TextEdit::singleline(&mut self.deepfilter_model_dir)"));
-        assert!(source.contains("运行中需停止后修改"));
+        assert!(production_source.contains("ui.add_enabled_ui(!is_running, |ui|"));
+        assert!(production_source.contains("ui.add_enabled(!is_running, button)"));
+        assert!(!production_source.contains("TextEdit::singleline"));
+        assert!(production_source.contains("运行中需停止后修改"));
     }
 
     #[test]
@@ -2085,29 +1915,51 @@ mod tests {
     }
 
     #[test]
-    fn virtual_microphone_status_labels_are_chinese() {
-        let ready = VirtualMicStatusSnapshot {
-            capacity_bytes: 192_000,
-            readable_bytes: 9_600,
-            total_written_bytes: 96_000,
-            total_read_bytes: 86_400,
-            overflow_count: 0,
-            underrun_count: 1,
-        };
+    fn device_tab_keeps_virtual_microphone_guidance_compact() {
+        let source = include_str!("main.rs");
+        let device_tab = source
+            .split("fn device_tab")
+            .nth(1)
+            .and_then(|rest| rest.split("fn status_tab").next())
+            .expect("device_tab section exists");
 
-        assert_eq!(
-            virtual_mic_status_label(&VirtualMicUiStatus::Unknown),
-            "检测中"
-        );
-        assert_eq!(
-            virtual_mic_status_label(&VirtualMicUiStatus::Ready(ready)),
-            "可用"
-        );
-        assert_eq!(
-            virtual_mic_status_label(&VirtualMicUiStatus::Error("CreateFileW failed".to_owned())),
-            "不可用"
-        );
-        assert_eq!(virtual_mic_buffer_text(&ready), "9600 / 192000（5%）");
+        assert!(device_tab.contains("self.sound_settings_card(ui);"));
+        assert!(!device_tab.contains("self.virtual_microphone_card(ui);"));
+        assert!(!device_tab.contains("self.status_card(ui);"));
+    }
+
+    #[test]
+    fn device_tab_does_not_expose_manual_model_path_controls() {
+        let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
+        let manual_model_label = ["DeepFilterNet", " 模型目录"].concat();
+        let text_edit_symbol =
+            ["TextEdit", "::singleline(&mut self.deepfilter_model_dir)"].concat();
+
+        assert!(!production_source.contains(&manual_model_label));
+        assert!(!production_source.contains(&text_edit_symbol));
+        assert!(!production_source.contains("C:\\\\Models\\\\DeepFilterNet"));
+    }
+
+    #[test]
+    fn mode_card_title_is_compact() {
+        assert_eq!(mode_card_subtitle(), "");
+    }
+
+    #[test]
+    fn sound_settings_guidance_uses_stacked_button_layout() {
+        let source = include_str!("main.rs");
+        let prompt = source
+            .split("fn default_recording_device_prompt")
+            .nth(1)
+            .and_then(|rest| rest.split("fn mode_card").next())
+            .expect("default_recording_device_prompt section exists");
+
+        assert!(prompt.contains("ui.vertical(|ui|"));
+        assert!(!prompt.contains("right_to_left"));
     }
 
     #[test]
@@ -2275,24 +2127,36 @@ mod tests {
     }
 
     #[test]
-    fn deepfilter_startup_warning_only_reports_invalid_non_empty_high_quality_path() {
+    fn deepfilter_startup_warning_reports_packaged_model_fallback() {
         assert_eq!(
-            deepfilter_startup_warning(SuppressorMode::LowLatency, "missing"),
+            deepfilter_startup_warning(
+                SuppressorMode::LowLatency,
+                &DeepFilterModelUiStatus::MissingAsset("enc.onnx".to_owned())
+            ),
             None
         );
         assert_eq!(
-            deepfilter_startup_warning(SuppressorMode::HighQuality, ""),
+            deepfilter_startup_warning(
+                SuppressorMode::HighQuality,
+                &DeepFilterModelUiStatus::Valid
+            ),
             None
         );
         assert_eq!(
-            deepfilter_startup_warning(SuppressorMode::HighQuality, "   "),
+            deepfilter_startup_warning(
+                SuppressorMode::HighQuality,
+                &DeepFilterModelUiStatus::NotConfigured
+            ),
             None
         );
 
-        let warning = deepfilter_startup_warning(SuppressorMode::HighQuality, "missing-model-dir")
-            .expect("invalid non-empty model path should produce a warning");
+        let warning = deepfilter_startup_warning(
+            SuppressorMode::HighQuality,
+            &DeepFilterModelUiStatus::MissingAsset("enc.onnx".to_owned()),
+        )
+        .expect("incomplete packaged model should produce a warning");
 
-        assert!(warning.contains("高质量模型不可用"));
+        assert!(warning.contains("打包"));
         assert!(warning.contains("回退到 RNNoise"));
         assert!(!warning.contains("内置高质量"));
     }
@@ -2324,8 +2188,22 @@ mod tests {
 
     #[test]
     fn deepfilter_model_status_is_not_configured_for_empty_path() {
-        assert_eq!(deepfilter_model_status_label(""), "未配置模型目录");
-        assert_eq!(deepfilter_model_status_label("   "), "未配置模型目录");
+        assert_eq!(
+            deepfilter_model_status(Path::new("")),
+            DeepFilterModelUiStatus::NotConfigured
+        );
+        assert_eq!(
+            deepfilter_model_status_label(DeepFilterModelUiStatus::NotConfigured),
+            "未找到模型目录"
+        );
+    }
+
+    #[test]
+    fn packaged_deepfilter_model_dir_is_next_to_exe() {
+        assert_eq!(
+            packaged_deepfilter_model_dir_for_exe(Path::new("/opt/ClearLine/ClearLine.exe")),
+            PathBuf::from("/opt/ClearLine").join(PACKAGED_DEEPFILTER_MODEL_DIR)
+        );
     }
 
     #[test]
@@ -2337,8 +2215,12 @@ mod tests {
         std::fs::write(model_dir.join("config.ini"), []).unwrap();
 
         assert_eq!(
-            deepfilter_model_status_label(model_dir.to_str().unwrap()),
-            "模型包有效：3 个 ONNX 文件和 config.ini 已找到"
+            deepfilter_model_status(&model_dir),
+            DeepFilterModelUiStatus::Valid
+        );
+        assert_eq!(
+            deepfilter_model_status_label(DeepFilterModelUiStatus::Valid),
+            "打包模型可用：DeepFilterNet"
         );
     }
 
@@ -2349,27 +2231,23 @@ mod tests {
         std::fs::write(model_dir.join("erb_dec.onnx"), []).unwrap();
 
         assert_eq!(
-            deepfilter_model_status_label(model_dir.to_str().unwrap()),
-            "缺少模型文件：df_dec.onnx"
+            deepfilter_model_status_label(deepfilter_model_status(&model_dir)),
+            "打包模型不完整：缺少 df_dec.onnx"
         );
     }
 
     #[test]
-    fn deepfilter_model_bundle_for_pipeline_only_returns_valid_bundle() {
+    fn deepfilter_model_bundle_accepts_valid_bundle_dir() {
         let model_dir = unique_temp_model_dir("app-deepfilter-pipeline-bundle");
         std::fs::write(model_dir.join("enc.onnx"), []).unwrap();
         std::fs::write(model_dir.join("erb_dec.onnx"), []).unwrap();
         std::fs::write(model_dir.join("df_dec.onnx"), []).unwrap();
         std::fs::write(model_dir.join("config.ini"), []).unwrap();
 
-        let bundle = deepfilter_model_bundle_for_pipeline(model_dir.to_str().unwrap()).unwrap();
+        let bundle = DeepFilterNetModelBundle::from_dir(&model_dir).unwrap();
 
         assert_eq!(bundle.root_dir(), model_dir.as_path());
-        assert_eq!(deepfilter_model_bundle_for_pipeline(""), None);
-        assert_eq!(
-            deepfilter_model_bundle_for_pipeline(model_dir.join("missing").to_str().unwrap()),
-            None
-        );
+        assert!(DeepFilterNetModelBundle::from_dir(model_dir.join("missing")).is_err());
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 
-目标用户流程：选择真实麦克风设备，ClearLine 对输入做实时降噪，然后把处理后的音频输出到现有虚拟音频线 / 虚拟麦克风设备。用户再把该虚拟设备设为 Windows 默认录音设备，使 Discord、微信、QQ、浏览器会议、游戏语音等应用都使用降噪后的输入。
+目标用户流程：选择真实麦克风设备，ClearLine 对输入做实时降噪，然后把处理后的音频写入 ClearLine Virtual Microphone。用户再把该虚拟麦克风设为 Windows 默认录音设备，使 Discord、微信、QQ、浏览器会议、游戏语音等应用都使用降噪后的输入。
 
 ## 当前 MVP 范围
 
@@ -19,16 +19,16 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 - `FrameChunker` 可以把连续音频样本切成固定大小帧，并保留不足一帧的尾部样本，为 RNNoise / DeepFilterNet 接入做准备。
 - `LowLatencySuppressor` 已走固定帧处理路径：当前按约 10ms 帧切片，首帧凑满前输出短暂静音。
 - `rnnoise` feature 下已初步接入 `nnnoiseless`，在 `48kHz` 输入下启用真实低延迟降噪；多声道输入会先 downmix 到 mono 送入 RNNoise，再 upmix 回原声道数。`柔和 / 标准 / 强力` 三档强度已同步作用于 RNNoise：柔和会混入少量原始人声降低电子感，标准保持当前模型输出，强力会对低 VAD 非语音帧做额外轻度压制。非 48kHz 格式暂时自动使用无降噪安全回退，避免错误格式导致失真。
-- 高质量降噪的用户路径以 DeepFilterNet 模型为准：设备页会校验模型目录内是否存在 `enc.onnx`、`erb_dec.onnx`、`df_dec.onnx` 和 `config.ini`；当用户选择“高质量降噪”且目录有效时，启动后会选择 `deepfilternet-tract-worker` 后端。
-- 当高质量模式未配置模型、模型目录无效或模型加载失败时，ClearLine 会回退到低延迟 RNNoise；RNNoise 也不支持当前格式时才使用安全回退。
+- 高质量降噪的用户路径以 DeepFilterNet 模型为准：应用会自动探测随安装包放在 `models/deepfilternet` 的 `enc.onnx`、`erb_dec.onnx`、`df_dec.onnx` 和 `config.ini`；当用户选择“高质量降噪”且打包模型有效时，启动后会选择 `deepfilternet-tract-worker` 后端。
+- 当高质量模式的打包模型缺失、不完整或加载失败时，ClearLine 会回退到低延迟 RNNoise；RNNoise 也不支持当前格式时才使用安全回退。
 - 可选 `抗风噪增强` 前处理：高通滤波、低频冲击限幅和 soft limiter，用于强风噪、喷麦等场景。
-- 显示实时输入电平、实际处理后端、降噪强度、抗风噪状态、DeepFilterNet 模型目录校验状态、输入/输出格式、固定帧大小、缓冲水位、估算缓冲延迟、算法帧延迟、欠载样本和溢出丢弃样本。
+- 显示实时输入电平、实际处理后端、降噪强度、抗风噪状态、DeepFilterNet 打包模型状态、输入/输出格式、固定帧大小、缓冲水位、估算缓冲延迟、算法帧延迟、欠载样本和溢出丢弃样本。
 - 顶部常驻开启/关闭开关，主界面只保留“设备 / 状态”两个 tab；默认进入设备页。
 - 用户可选降噪模式只保留“低延迟降噪 / 高质量降噪”，默认使用低延迟降噪；无降噪直通仅作为内部测试和格式不兼容时的安全回退，不再作为 UI 模式入口。
 - UI 会显示版本号、debug/release 构建类型和 Git commit，方便区分测试 exe。
-- 本地设置会保存到 `%APPDATA%\ClearLine\settings.json`：输入/输出设备、降噪模式、强度、抗风噪开关和 DeepFilterNet 模型目录会在下次启动时恢复。
-- 输出设备区域提供“打开声音设置”按钮，方便用户把虚拟音频线的录音端手动设为 Windows 默认录音设备；当前不自动修改系统默认设备。
-- 运行中会锁定输入/输出设备、降噪模式和 DeepFilterNet 模型目录等影响当前音频链路的设置，避免 UI 修改与实际运行配置不一致。
+- 本地设置会保存到 `%APPDATA%\ClearLine\settings.json`：输入设备、降噪模式、强度和抗风噪开关会在下次启动时恢复。
+- 设备页提供“打开声音设置”按钮，方便用户把 ClearLine Virtual Microphone 手动设为 Windows 默认录音设备；当前不自动修改系统默认设备。
+- 运行中会锁定输入设备、降噪模式、强度和抗风噪开关等影响当前音频链路的设置，避免 UI 修改与实际运行配置不一致。
 - 非 Windows 主机只保证开发期可编译；设备枚举返回空列表。
 
 当前不实现：
@@ -121,9 +121,9 @@ target/release/clearline-app.exe
 
 删除该文件可恢复默认选择。
 
-手动设置默认录音设备：在 ClearLine 的输出设备区域点击“打开声音设置”，然后在 Windows 中把虚拟音频线的录音端设为默认录音设备。
+手动设置默认录音设备：在 ClearLine 的设备页点击“打开声音设置”，然后在 Windows 中把 ClearLine Virtual Microphone 设为默认录音设备。
 
-运行中修改设置：启动降噪后，输入/输出设备、降噪模式和 DeepFilterNet 模型目录需要先停止后再修改；“打开声音设置”仍可使用。
+运行中修改设置：启动降噪后，输入设备、降噪模式、强度和抗风噪开关需要先停止后再修改；“打开声音设置”仍可使用。
 
 当前也可以复制为更面向用户的文件名：
 
@@ -152,7 +152,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-authenticode
 - `LowLatencySuppressor`：低延迟模式，已通过 `FrameChunker` 进入固定帧处理路径；`rnnoise` feature 下会在 48kHz 输入启用 `nnnoiseless` 后端，多声道会内部 downmix/upmix，并支持 `柔和 / 标准 / 强力` 三档强度，否则使用无降噪安全回退。
 - `DeepFilterNetModelBundle`：解析 DeepFilterNet ONNX 模型资源目录，要求包含 `enc.onnx`、`erb_dec.onnx`、`df_dec.onnx` 和 `config.ini`。
 - `HighQualitySuppressor`：高质量模式的用户路径以 DeepFilterNet 模型为准；有效模型包会构造 `deepfilternet-tract-worker` 后端，在后台推理线程中调用 ONNX 模型。
-- UI 模型目录校验：设备页可以填写 DeepFilterNet ONNX 模型目录；当前做本地文件存在性检查、高质量模式配置传递和模型加载。模型不可用时，正式管线会回退到 `LowLatencySuppressor` / RNNoise。
+- DeepFilterNet 打包模型校验：应用自动探测 exe 旁边的 `models/deepfilternet`，不在设备页暴露手动模型目录。模型不可用时，正式管线会回退到 `LowLatencySuppressor` / RNNoise。
 - `SuppressorRuntimeInfo`：描述当前降噪器后端名称、固定帧大小和是否为真实降噪后端。
 - `PipelineRuntimeInfo`：描述运行中的输入格式、输出格式和降噪器运行时信息。
 - `PipelineState`：`Stopped` / `Starting` / `Running` / `Error`。
@@ -160,7 +160,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-authenticode
 ## 下一步建议
 
 1. 根据高质量模式实测结果继续调整后台推理队列容量、迟到帧补偿策略和状态页诊断阈值。
-2. 明确 DeepFilterNet 模型资源打包/选择方式，并在加载失败时给 UI 更明确的回退提示。
+2. 完善安装包脚本，把 DeepFilterNet 模型资源和 exe 一起发布到 `models/deepfilternet`。
 3. 实测抗风噪增强的听感，并根据强风噪/喷麦样本微调高通截止频率、冲击阈值和 limiter 曲线。
 4. 根据延迟与缓冲诊断的实测结果，调整缓冲容量、预缓冲和高质量模式帧策略。
 5. 补充 44.1kHz 真实设备测试；当前没有对应设备，先保留为后续兼容性验证项。
