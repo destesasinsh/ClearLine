@@ -82,8 +82,8 @@ foreach ($binary in $binaries | Sort-Object FullName -Unique) {
 }
 
 if (-not $inf2cat) { throw "inf2cat.exe not found. Install Windows SDK/WDK." }
-Write-Host "Regenerating catalog after binary signing..."
-& $inf2cat /driver:$PackagePath /os:10_X64
+Write-Host "Regenerating catalog after binary signing with /pageHashes..."
+& $inf2cat /driver:$PackagePath /os:10_X64 /pageHashes
 if ($LASTEXITCODE -ne 0) { throw "inf2cat failed with exit code $LASTEXITCODE" }
 
 $cats = Get-ChildItem -LiteralPath $PackagePath -Filter "*.cat" -File -ErrorAction Stop

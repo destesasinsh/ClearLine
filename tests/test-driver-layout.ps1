@@ -83,13 +83,21 @@ $signChecks = @(
     "signtool failed for `$FailureKind",
     "FailureKind `"binary`"",
     "`"/ph`"",
-    "page hashes"
+    "page hashes",
+    "/pageHashes"
 )
 foreach ($needle in $signChecks) {
     if (-not $signScript.Contains($needle)) {
         Write-Host "sign-driver.ps1 is missing binary signing marker: $needle"
         exit 1
     }
+}
+
+$buildScriptPath = Join-Path $Root "clearline-driver\scripts\build-driver.ps1"
+$buildScript = Get-Content -LiteralPath $buildScriptPath -Raw
+if (-not $buildScript.Contains("/pageHashes")) {
+    Write-Host "build-driver.ps1 must generate catalogs with /pageHashes"
+    exit 1
 }
 
 $verifyScriptPath = Join-Path $Root "clearline-driver\scripts\verify-driver-package.ps1"

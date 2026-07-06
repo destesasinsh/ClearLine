@@ -88,8 +88,8 @@ foreach ($name in @("TabletAudioSample.sys", "KeywordDetectorContosoAdapter.dll"
 
 $inf2cat = $envInfo.Environment.Inf2Cat
 if ($inf2cat) {
-    Write-Host "Generating ClearLineVirtualAudio.cat..."
-    & $inf2cat /driver:$packageOut /os:10_X64
+    Write-Host "Generating ClearLineVirtualAudio.cat with /pageHashes..."
+    & $inf2cat /driver:$packageOut /os:10_X64 /pageHashes
     if ($LASTEXITCODE -ne 0) {
         throw "inf2cat failed with exit code $LASTEXITCODE"
     }
