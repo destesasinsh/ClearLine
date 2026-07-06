@@ -15,8 +15,8 @@ use clearline_core::AudioOutputTarget;
 use clearline_core::{
     AudioFrameFormat, AudioInputDevice, AudioOutputDevice, AudioPipeline, AudioPipelineConfig,
     ClearLineError, CpalDeviceEnumerator, DeepFilterNetModelBundle, DeviceEnumerator, DeviceId,
-    EchoCancellerBackend, PipelineMetrics, PipelineRuntimeInfo, PipelineState, SuppressionStrength,
-    SuppressorMode,
+    EchoCancellerBackend, EchoReferenceDiagnostics, PipelineMetrics, PipelineRuntimeInfo,
+    PipelineState, SuppressionStrength, SuppressorMode,
 };
 use eframe::egui;
 use egui::{Color32, FontData, FontDefinitions, FontFamily, RichText, Stroke, Vec2};
@@ -859,13 +859,14 @@ impl ClearLineApp {
 
     fn processing_card(&self, ui: &mut egui::Ui) {
         let runtime_info = self.pipeline.runtime_info();
+        let echo_reference = self.pipeline.echo_reference_diagnostics();
 
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             section_title(
                 ui,
                 "处理链路",
-                "确认当前算法后端、格式和 RNNoise 是否真正生效",
+                "确认当前算法后端、格式和 AEC 参考是否真正生效",
             );
             ui.add_space(10.0);
             info_row(ui, "后端", backend_name_label(runtime_info));
@@ -880,6 +881,18 @@ impl ClearLineApp {
                 ui,
                 echo_cancellation_title(),
                 echo_cancellation_runtime_label(runtime_info),
+            );
+            ui.add_space(6.0);
+            info_row(
+                ui,
+                "参考音频",
+                echo_reference_level_label(runtime_info, echo_reference),
+            );
+            ui.add_space(6.0);
+            info_row(
+                ui,
+                "参考状态",
+                echo_reference_health_label(runtime_info, echo_reference),
             );
             ui.add_space(6.0);
             info_row(
@@ -1276,6 +1289,53 @@ fn echo_cancellation_runtime_label(runtime_info: Option<&PipelineRuntimeInfo>) -
     match info.echo_cancellation().backend() {
         EchoCancellerBackend::Disabled => "未启用".to_owned(),
         EchoCancellerBackend::Aec3 => "已启用（AEC3）".to_owned(),
+    }
+}
+
+fn echo_cancellation_is_active(runtime_info: Option<&PipelineRuntimeInfo>) -> Option<bool> {
+    runtime_info.map(|info| info.echo_cancellation().backend() != EchoCancellerBackend::Disabled)
+}
+
+fn echo_reference_level_label(
+    runtime_info: Option<&PipelineRuntimeInfo>,
+    diagnostics: Option<EchoReferenceDiagnostics>,
+) -> String {
+    match echo_cancellation_is_active(runtime_info) {
+        None => "未连接音频流".to_owned(),
+        Some(false) => "未启用".to_owned(),
+        Some(true) => diagnostics
+            .map(|diagnostics| {
+                format!(
+                    "{:.0}%（缓冲 {} samples）",
+                    diagnostics.level() * 100.0,
+                    diagnostics.buffered_samples()
+                )
+            })
+            .unwrap_or_else(|| "未连接参考音频".to_owned()),
+    }
+}
+
+fn echo_reference_health_label(
+    runtime_info: Option<&PipelineRuntimeInfo>,
+    diagnostics: Option<EchoReferenceDiagnostics>,
+) -> String {
+    match echo_cancellation_is_active(runtime_info) {
+        None => "未连接音频流".to_owned(),
+        Some(false) => "未启用".to_owned(),
+        Some(true) => {
+            let Some(diagnostics) = diagnostics else {
+                return "未连接参考音频".to_owned();
+            };
+            if diagnostics.missing_frames() == 0 && diagnostics.dropped_samples() == 0 {
+                "稳定".to_owned()
+            } else {
+                format!(
+                    "缺帧 {} · 丢弃 {}",
+                    diagnostics.missing_frames(),
+                    diagnostics.dropped_samples()
+                )
+            }
+        }
     }
 }
 
@@ -2124,6 +2184,54 @@ mod tests {
         assert_eq!(
             echo_cancellation_runtime_label(Some(&enabled)),
             "已启用（AEC3）"
+        );
+    }
+
+    #[test]
+    fn echo_reference_diagnostic_labels_are_chinese() {
+        let input_format = clearline_core::AudioFrameFormat::new(48_000, 1);
+        let disabled = PipelineRuntimeInfo::new(
+            input_format,
+            clearline_core::AudioFrameFormat::new(48_000, 1),
+            clearline_core::SuppressorRuntimeInfo::new(
+                SuppressorMode::LowLatency,
+                "nnnoiseless-rnnoise",
+                480,
+                true,
+            ),
+            AudioOutputTarget::ClearLineVirtualMicrophone,
+        );
+        let enabled =
+            disabled
+                .clone()
+                .with_echo_cancellation(clearline_core::EchoCancellerRuntimeInfo::new(
+                    clearline_core::EchoCancellerBackend::Aec3,
+                    input_format,
+                ));
+        let diagnostics = clearline_core::EchoReferenceDiagnostics::new(0.235, 480, 2, 3);
+
+        assert_eq!(echo_reference_level_label(None, None), "未连接音频流");
+        assert_eq!(echo_reference_level_label(Some(&disabled), None), "未启用");
+        assert_eq!(
+            echo_reference_level_label(Some(&enabled), None),
+            "未连接参考音频"
+        );
+        assert_eq!(
+            echo_reference_level_label(Some(&enabled), Some(diagnostics)),
+            "24%（缓冲 480 samples）"
+        );
+        assert_eq!(
+            echo_reference_health_label(Some(&enabled), Some(diagnostics)),
+            "缺帧 2 · 丢弃 3"
+        );
+        assert_eq!(
+            echo_reference_health_label(
+                Some(&enabled),
+                Some(clearline_core::EchoReferenceDiagnostics::new(
+                    0.1, 480, 0, 0
+                )),
+            ),
+            "稳定"
         );
     }
 

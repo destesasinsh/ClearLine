@@ -17,6 +17,7 @@ use crate::echo::{EchoCancellerBackend, EchoCancellerRuntimeInfo};
 use crate::preprocess::WindNoiseConfig;
 #[cfg(any(windows, test))]
 use crate::preprocess::WindNoiseReducer;
+use crate::reference::ReferenceCaptureStats;
 #[cfg(any(windows, test))]
 use crate::reference::ReferenceFrameBuffer;
 #[cfg(windows)]
@@ -207,6 +208,59 @@ fn samples_to_latency_ms(samples: usize, format: AudioFrameFormat) -> Option<u32
 impl Default for PipelineMetrics {
     fn default() -> Self {
         Self::new(0, 0, 0, 0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EchoReferenceDiagnostics {
+    level: f32,
+    buffered_samples: usize,
+    missing_frames: u64,
+    dropped_samples: u64,
+}
+
+impl EchoReferenceDiagnostics {
+    pub fn new(
+        level: f32,
+        buffered_samples: usize,
+        missing_frames: u64,
+        dropped_samples: u64,
+    ) -> Self {
+        Self {
+            level: level.clamp(0.0, 1.0),
+            buffered_samples,
+            missing_frames,
+            dropped_samples,
+        }
+    }
+
+    pub fn from_reference_stats(stats: ReferenceCaptureStats) -> Self {
+        Self::new(
+            stats.last_level(),
+            stats.buffered_samples(),
+            stats.missing_frames(),
+            stats.dropped_samples(),
+        )
+    }
+
+    pub fn level(self) -> f32 {
+        self.level
+    }
+
+    pub fn buffered_samples(self) -> usize {
+        self.buffered_samples
+    }
+
+    pub fn missing_frames(self) -> u64 {
+        self.missing_frames
+    }
+
+    pub fn dropped_samples(self) -> u64 {
+        self.dropped_samples
+    }
+
+    pub fn has_reference_audio(self, threshold: f32) -> bool {
+        self.level >= threshold.max(0.0)
     }
 }
 
@@ -773,6 +827,20 @@ impl AudioPipeline {
         #[cfg(not(windows))]
         {
             PipelineMetrics::default()
+        }
+    }
+
+    pub fn echo_reference_diagnostics(&self) -> Option<EchoReferenceDiagnostics> {
+        #[cfg(windows)]
+        {
+            self.reference_capture
+                .as_ref()
+                .map(|capture| EchoReferenceDiagnostics::from_reference_stats(capture.stats()))
+        }
+
+        #[cfg(not(windows))]
+        {
+            None
         }
     }
 
@@ -1609,6 +1677,22 @@ mod tests {
         let pipeline = AudioPipeline::new();
 
         assert_eq!(pipeline.input_level(), 0.0);
+    }
+
+    #[test]
+    fn echo_reference_diagnostics_preserve_reference_capture_stats() {
+        let format = AudioFrameFormat::new(48_000, 2);
+        let mut buffer = ReferenceFrameBuffer::new(format, 1);
+
+        buffer.push_interleaved(&[0.2, -0.6, 0.8, 0.4]);
+        let stats = buffer.stats();
+        let diagnostics = EchoReferenceDiagnostics::from_reference_stats(stats);
+
+        assert_eq!(diagnostics.level(), 0.6);
+        assert_eq!(diagnostics.buffered_samples(), 1);
+        assert_eq!(diagnostics.dropped_samples(), 1);
+        assert_eq!(diagnostics.missing_frames(), 0);
+        assert!(diagnostics.has_reference_audio(0.01));
     }
 
     #[test]

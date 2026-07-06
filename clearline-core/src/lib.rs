@@ -19,8 +19,8 @@ pub use echo::{
 pub use echo::{Aec3EchoCanceller, Aec3EchoWorker};
 pub use frame::{FrameChunker, FrameChunkerError};
 pub use pipeline::{
-    AudioOutputTarget, AudioPipeline, AudioPipelineConfig, LevelMeter, PipelineMetrics,
-    PipelineRuntimeInfo, PipelineState,
+    AudioOutputTarget, AudioPipeline, AudioPipelineConfig, EchoReferenceDiagnostics, LevelMeter,
+    PipelineMetrics, PipelineRuntimeInfo, PipelineState,
 };
 pub use preprocess::{WindNoiseConfig, WindNoiseReducer};
 #[cfg(windows)]
