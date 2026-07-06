@@ -12,9 +12,11 @@ use std::{
     fs, io,
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        mpsc::{Receiver, SyncSender, TryRecvError, TrySendError},
+        mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError},
         Arc,
     },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 #[cfg(feature = "deepfilternet")]
@@ -748,13 +750,19 @@ impl NoiseSuppressor for HighQualitySuppressor {
     }
 
     fn runtime_info(&self) -> SuppressorRuntimeInfo {
-        SuppressorRuntimeInfo::new(
+        let mut info = SuppressorRuntimeInfo::new(
             self.mode(),
             self.backend_name(),
             self.frame_size_samples(),
             self.backend.is_real_noise_suppression(),
         )
-        .with_strength(self.strength)
+        .with_strength(self.strength);
+
+        if let Some(diagnostics) = self.backend.worker_diagnostics() {
+            info = info.with_worker_diagnostics(diagnostics);
+        }
+
+        info
     }
 
     fn process(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
@@ -836,15 +844,23 @@ impl HighQualityBackend {
             Self::DeepFilterNet(backend) => backend.frame_size_samples(),
         }
     }
+
+    fn worker_diagnostics(&self) -> Option<SuppressorWorkerDiagnostics> {
+        match self {
+            Self::Adaptive(_) => None,
+            #[cfg(feature = "deepfilternet")]
+            Self::DeepFilterNet(backend) => Some(backend.diagnostics()),
+        }
+    }
 }
 
 #[cfg(feature = "deepfilternet")]
 struct DeepFilterNetExperimentalBackend {
-    model: SendDfTract,
+    bridge: DeepFilterNetRealtimeBridge,
+    stop_sender: Option<Sender<()>>,
+    worker: Option<JoinHandle<()>>,
     channels: usize,
     hop_size: usize,
-    input_frame: Array2<f32>,
-    output_frame: Array2<f32>,
 }
 
 #[cfg(feature = "deepfilternet")]
@@ -871,17 +887,49 @@ impl DeepFilterNetExperimentalBackend {
         }
 
         let hop_size = model.hop_size;
+        let frame_size_samples = hop_size * channels;
+        let metrics = Arc::new(DeepFilterNetWorkerMetrics::new(
+            DEEPFILTERNET_WORKER_QUEUE_CAPACITY,
+            DEEPFILTERNET_WORKER_QUEUE_CAPACITY,
+        ));
+        let (input_sender, input_receiver) =
+            mpsc::sync_channel(DEEPFILTERNET_WORKER_QUEUE_CAPACITY);
+        let (output_sender, output_receiver) =
+            mpsc::sync_channel(DEEPFILTERNET_WORKER_QUEUE_CAPACITY);
+        let (stop_sender, stop_receiver) = mpsc::channel();
+        let worker_metrics = metrics.clone();
+        let worker_model = SendDfTract(model);
+        let worker = thread::Builder::new()
+            .name("clearline-deepfilternet".to_owned())
+            .spawn(move || {
+                deepfilternet_worker_loop(
+                    worker_model,
+                    channels,
+                    hop_size,
+                    input_receiver,
+                    output_sender,
+                    stop_receiver,
+                    worker_metrics,
+                );
+            })
+            .map_err(|error| ClearLineError::ModelLoad(error.to_string()))?;
+
         Ok(Self {
-            model: SendDfTract(model),
+            bridge: DeepFilterNetRealtimeBridge::new(
+                input_sender,
+                output_receiver,
+                metrics,
+                frame_size_samples,
+            ),
+            stop_sender: Some(stop_sender),
+            worker: Some(worker),
             channels,
             hop_size,
-            input_frame: Array2::zeros((channels, hop_size)),
-            output_frame: Array2::zeros((channels, hop_size)),
         })
     }
 
     fn name(&self) -> &'static str {
-        "deepfilternet-tract"
+        "deepfilternet-tract-worker"
     }
 
     fn is_real_noise_suppression(&self) -> bool {
@@ -889,44 +937,128 @@ impl DeepFilterNetExperimentalBackend {
     }
 
     fn process_frame(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
-        if input.len() != self.frame_size_samples() || output.len() != self.frame_size_samples() {
-            return Err(ClearLineError::BufferSizeMismatch {
-                input: input.len(),
-                output: output.len(),
-            });
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|worker| worker.is_finished())
+        {
+            self.bridge.metrics.mark_degraded();
         }
-
-        for frame_index in 0..self.hop_size {
-            let input_offset = frame_index * self.channels;
-            for channel in 0..self.channels {
-                self.input_frame[[channel, frame_index]] = input[input_offset + channel];
-            }
-        }
-
-        self.model
-            .0
-            .process(self.input_frame.view(), self.output_frame.view_mut())
-            .map_err(|error| ClearLineError::ModelInference(error.to_string()))?;
-
-        for frame_index in 0..self.hop_size {
-            let output_offset = frame_index * self.channels;
-            for channel in 0..self.channels {
-                output[output_offset + channel] =
-                    self.output_frame[[channel, frame_index]].clamp(-1.0, 1.0);
-            }
-        }
-
-        Ok(())
+        self.bridge.process_frame(input, output)
     }
 
     fn reset(&mut self) {
-        let _ = self.model.0.init();
-        self.input_frame.fill(0.0);
-        self.output_frame.fill(0.0);
+        self.bridge.reset();
     }
 
     fn frame_size_samples(&self) -> usize {
         self.hop_size * self.channels
+    }
+
+    fn diagnostics(&self) -> SuppressorWorkerDiagnostics {
+        self.bridge.diagnostics()
+    }
+}
+
+#[cfg(feature = "deepfilternet")]
+impl Drop for DeepFilterNetExperimentalBackend {
+    fn drop(&mut self) {
+        if let Some(stop_sender) = self.stop_sender.take() {
+            let _ = stop_sender.send(());
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(feature = "deepfilternet")]
+fn deepfilternet_worker_loop(
+    mut model: SendDfTract,
+    channels: usize,
+    hop_size: usize,
+    input_receiver: Receiver<Vec<f32>>,
+    output_sender: SyncSender<Vec<f32>>,
+    stop_receiver: Receiver<()>,
+    metrics: Arc<DeepFilterNetWorkerMetrics>,
+) {
+    let mut input_frame = Array2::zeros((channels, hop_size));
+    let mut output_frame = Array2::zeros((channels, hop_size));
+    let frame_size_samples = channels * hop_size;
+
+    loop {
+        if stop_receiver.try_recv().is_ok() {
+            break;
+        }
+
+        let samples = match input_receiver.recv_timeout(Duration::from_millis(10)) {
+            Ok(samples) => {
+                metrics.record_input_dequeued();
+                samples
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+
+        if samples.len() != frame_size_samples {
+            metrics.record_inference_error();
+            metrics.mark_degraded();
+            continue;
+        }
+
+        deinterleave_deepfilternet_frame(&samples, channels, hop_size, &mut input_frame);
+        let started = Instant::now();
+        let result = model.0.process(input_frame.view(), output_frame.view_mut());
+        let elapsed_ms = started
+            .elapsed()
+            .as_millis()
+            .max(1)
+            .min(u128::from(u32::MAX)) as u32;
+        metrics.record_inference_time_ms(elapsed_ms);
+
+        if result.is_err() {
+            metrics.record_inference_error();
+            metrics.mark_degraded();
+            continue;
+        }
+
+        let mut processed = vec![0.0; frame_size_samples];
+        interleave_deepfilternet_frame(output_frame.view(), channels, hop_size, &mut processed);
+        match output_sender.try_send(processed) {
+            Ok(()) => metrics.record_output_enqueued(),
+            Err(TrySendError::Full(_)) => metrics.record_dropped_output(),
+            Err(TrySendError::Disconnected(_)) => break,
+        }
+    }
+}
+
+#[cfg(feature = "deepfilternet")]
+fn deinterleave_deepfilternet_frame(
+    input: &[f32],
+    channels: usize,
+    hop_size: usize,
+    output: &mut Array2<f32>,
+) {
+    for frame_index in 0..hop_size {
+        let input_offset = frame_index * channels;
+        for channel in 0..channels {
+            output[[channel, frame_index]] = input[input_offset + channel];
+        }
+    }
+}
+
+#[cfg(feature = "deepfilternet")]
+fn interleave_deepfilternet_frame(
+    input: ndarray::ArrayView2<'_, f32>,
+    channels: usize,
+    hop_size: usize,
+    output: &mut [f32],
+) {
+    for frame_index in 0..hop_size {
+        let output_offset = frame_index * channels;
+        for channel in 0..channels {
+            output[output_offset + channel] = input[[channel, frame_index]].clamp(-1.0, 1.0);
+        }
     }
 }
 
@@ -1914,16 +2046,24 @@ mod tests {
         );
         let info = suppressor.runtime_info();
 
-        assert_eq!(info.backend_name(), "deepfilternet-tract");
+        assert_eq!(info.backend_name(), "deepfilternet-tract-worker");
         assert_eq!(info.frame_size_samples(), 480);
         assert!(info.is_real_noise_suppression());
+        assert_eq!(
+            info.worker_diagnostics().unwrap().last_inference_time_ms(),
+            None
+        );
 
         let input = vec![0.01; info.frame_size_samples()];
         let mut output = vec![0.0; info.frame_size_samples()];
         suppressor.process(&input, &mut output).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        suppressor.process(&input, &mut output).unwrap();
 
+        let diagnostics = suppressor.runtime_info().worker_diagnostics().unwrap();
         assert!(output.iter().all(|sample| sample.is_finite()));
         assert_eq!(output.len(), input.len());
+        assert!(diagnostics.last_inference_time_ms().is_some());
     }
 
     #[test]
