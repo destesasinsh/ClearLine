@@ -2,16 +2,15 @@
 
 use std::{collections::HashMap, env, path::PathBuf};
 
-use clearline_core::{Aec3EchoCanceller, AudioFrameFormat, EchoCanceller};
+use clearline_core::{Aec3EchoWorker, AudioFrameFormat, EchoCanceller};
 
 #[test]
 #[ignore = "requires official Microsoft AEC-Challenge fixtures downloaded by scripts/download-aec-fixtures.py"]
 fn aec3_reduces_residual_echo_on_official_synthetic_fixture() {
     for fileid in [0, 1, 10] {
         let fixture = AecChallengeFixture::load(fileid);
-        let mut canceller =
-            Aec3EchoCanceller::new(AudioFrameFormat::new(fixture.sample_rate_hz, 1))
-                .expect("create AEC3 canceller");
+        let mut canceller = Aec3EchoWorker::new(AudioFrameFormat::new(fixture.sample_rate_hz, 1))
+            .expect("create AEC3 worker");
         let output = process_fixture(&mut canceller, &fixture);
         let metrics = OfficialFixtureMetrics::from_fixture(&fixture, &output);
 

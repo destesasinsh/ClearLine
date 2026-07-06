@@ -11,12 +11,12 @@ pub use device::{
     AudioInputDevice, AudioOutputDevice, CpalDeviceEnumerator, DeviceEnumerator, DeviceId,
     InputDeviceSelector, OutputDeviceSelector,
 };
-#[cfg(feature = "aec")]
-pub use echo::Aec3EchoCanceller;
 pub use echo::{
     run_echo_canceller_on_fixture, EchoCanceller, EchoCancellerBackend, EchoCancellerRuntimeInfo,
     EchoReductionMetrics, GeneratedEchoFixture, NoopEchoCanceller,
 };
+#[cfg(feature = "aec")]
+pub use echo::{Aec3EchoCanceller, Aec3EchoWorker};
 pub use frame::{FrameChunker, FrameChunkerError};
 pub use pipeline::{
     AudioOutputTarget, AudioPipeline, AudioPipelineConfig, LevelMeter, PipelineMetrics,

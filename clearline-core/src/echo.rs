@@ -203,6 +203,135 @@ impl std::fmt::Debug for Aec3EchoCanceller {
 }
 
 #[cfg(feature = "aec")]
+enum Aec3WorkerCommand {
+    Process {
+        capture: Vec<f32>,
+        render: Vec<f32>,
+        respond_to: std::sync::mpsc::SyncSender<ClearLineResult<Vec<f32>>>,
+    },
+    Shutdown,
+}
+
+#[cfg(feature = "aec")]
+pub struct Aec3EchoWorker {
+    format: AudioFrameFormat,
+    sender: std::sync::mpsc::SyncSender<Aec3WorkerCommand>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(feature = "aec")]
+impl Aec3EchoWorker {
+    pub fn new(format: AudioFrameFormat) -> ClearLineResult<Self> {
+        let (command_sender, command_receiver) = std::sync::mpsc::sync_channel(8);
+        let (startup_sender, startup_receiver) = std::sync::mpsc::sync_channel(1);
+        let thread = std::thread::Builder::new()
+            .name("clearline-aec3-worker".to_owned())
+            .spawn(move || {
+                let mut canceller = match Aec3EchoCanceller::new(format) {
+                    Ok(canceller) => {
+                        let _ = startup_sender.send(Ok(()));
+                        canceller
+                    }
+                    Err(error) => {
+                        let _ = startup_sender.send(Err(error));
+                        return;
+                    }
+                };
+
+                while let Ok(command) = command_receiver.recv() {
+                    match command {
+                        Aec3WorkerCommand::Process {
+                            capture,
+                            render,
+                            respond_to,
+                        } => {
+                            let mut output = vec![0.0; capture.len()];
+                            let result = canceller
+                                .process(&capture, &render, &mut output)
+                                .map(|()| output);
+                            let _ = respond_to.send(result);
+                        }
+                        Aec3WorkerCommand::Shutdown => break,
+                    }
+                }
+            })
+            .map_err(|error| ClearLineError::EchoCancellation(error.to_string()))?;
+
+        startup_receiver
+            .recv()
+            .map_err(|error| ClearLineError::EchoCancellation(error.to_string()))??;
+
+        Ok(Self {
+            format,
+            sender: command_sender,
+            thread: Some(thread),
+        })
+    }
+}
+
+#[cfg(feature = "aec")]
+impl std::fmt::Debug for Aec3EchoWorker {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Aec3EchoWorker")
+            .field("format", &self.format)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "aec")]
+impl Drop for Aec3EchoWorker {
+    fn drop(&mut self) {
+        let _ = self.sender.send(Aec3WorkerCommand::Shutdown);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[cfg(feature = "aec")]
+impl EchoCanceller for Aec3EchoWorker {
+    fn process(
+        &mut self,
+        capture: &[f32],
+        render: &[f32],
+        output: &mut [f32],
+    ) -> ClearLineResult<()> {
+        if capture.len() != output.len() {
+            return Err(ClearLineError::BufferSizeMismatch {
+                input: capture.len(),
+                output: output.len(),
+            });
+        }
+
+        let (response_sender, response_receiver) = std::sync::mpsc::sync_channel(1);
+        self.sender
+            .send(Aec3WorkerCommand::Process {
+                capture: capture.to_vec(),
+                render: render.to_vec(),
+                respond_to: response_sender,
+            })
+            .map_err(|error| ClearLineError::EchoCancellation(error.to_string()))?;
+        let processed = response_receiver
+            .recv()
+            .map_err(|error| ClearLineError::EchoCancellation(error.to_string()))??;
+        if processed.len() != output.len() {
+            return Err(ClearLineError::EchoCancellation(format!(
+                "AEC worker returned {} samples for {} sample output",
+                processed.len(),
+                output.len()
+            )));
+        }
+        output.copy_from_slice(&processed);
+        Ok(())
+    }
+
+    fn runtime_info(&self) -> EchoCancellerRuntimeInfo {
+        EchoCancellerRuntimeInfo::new(EchoCancellerBackend::Aec3, self.format)
+    }
+}
+
+#[cfg(feature = "aec")]
 impl EchoCanceller for Aec3EchoCanceller {
     fn process(
         &mut self,
@@ -349,6 +478,27 @@ mod tests {
             canceller.runtime_info().backend(),
             EchoCancellerBackend::Disabled
         );
+    }
+
+    #[cfg(feature = "aec")]
+    #[test]
+    fn aec3_worker_is_send_and_reduces_generated_echo() {
+        fn assert_send<T: Send>() {}
+        assert_send::<Aec3EchoWorker>();
+
+        let format = AudioFrameFormat::new(16_000, 1);
+        let mut worker = Aec3EchoWorker::new(format).unwrap();
+        let fixture = GeneratedEchoFixture::new(16_000, 240);
+        let metrics = run_echo_canceller_on_fixture(&mut worker, &fixture).unwrap();
+
+        assert!(metrics.input_echo_correlation() > 0.35);
+        assert!(
+            metrics.output_echo_correlation() < metrics.input_echo_correlation() * 0.85,
+            "expected worker AEC to reduce echo correlation: input={} output={}",
+            metrics.input_echo_correlation(),
+            metrics.output_echo_correlation()
+        );
+        assert!(metrics.echo_power_reduction_db() > 1.5);
     }
 
     #[cfg(feature = "aec")]
