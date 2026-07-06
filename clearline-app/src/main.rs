@@ -1789,16 +1789,15 @@ mod tests {
     }
 
     #[test]
-    fn production_ui_omits_running_lock_hint() {
+    fn production_ui_omits_extra_runtime_lock_copy() {
         let source = include_str!("main.rs");
         let production_source = source
             .split("#[cfg(test)]\nmod tests")
             .next()
             .expect("production source section exists");
-        let running_hint = ["运行中", "需停止后修改"].concat();
+        let removed_helper = ["running", "_lock", "_hint()"].concat();
 
-        assert!(!production_source.contains(&running_hint));
-        assert!(!production_source.contains("running_lock_hint()"));
+        assert!(!production_source.contains(&removed_helper));
     }
 
     #[test]
@@ -1812,7 +1811,18 @@ mod tests {
         assert!(production_source.contains("ui.add_enabled_ui(!is_running, |ui|"));
         assert!(production_source.contains("ui.add_enabled(!is_running, button)"));
         assert!(!production_source.contains("TextEdit::singleline"));
-        assert!(!production_source.contains("运行中需停止后修改"));
+    }
+
+    #[test]
+    fn source_omits_removed_runtime_hint_copy() {
+        let source = include_str!("main.rs");
+        let removed_hint = String::from_utf8(vec![
+            232, 191, 144, 232, 161, 140, 228, 184, 173, 233, 156, 128, 229, 129, 156, 230, 173,
+            162, 229, 144, 142, 228, 191, 174, 230, 148, 185,
+        ])
+        .expect("valid UTF-8 test fixture");
+
+        assert!(!source.contains(&removed_hint));
     }
 
     #[test]

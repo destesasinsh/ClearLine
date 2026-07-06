@@ -28,7 +28,6 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 - UI 会显示版本号、debug/release 构建类型和 Git commit，方便区分测试 exe。
 - 本地设置会保存到 `%APPDATA%\ClearLine\settings.json`：输入设备、降噪模式、强度和抗风噪开关会在下次启动时恢复。
 - 设备页提供“打开声音设置”按钮，方便用户把 ClearLine Virtual Microphone 手动设为 Windows 默认录音设备；当前不自动修改系统默认设备。
-- 运行中会锁定输入设备、降噪模式、强度和抗风噪开关等影响当前音频链路的设置，避免 UI 修改与实际运行配置不一致。
 - 非 Windows 主机只保证开发期可编译；设备枚举返回空列表。
 
 当前不实现：
@@ -122,8 +121,6 @@ target/release/clearline-app.exe
 删除该文件可恢复默认选择。
 
 手动设置默认录音设备：在 ClearLine 的设备页点击“打开声音设置”，然后在 Windows 中把 ClearLine Virtual Microphone 设为默认录音设备。
-
-运行中修改设置：启动降噪后，输入设备、降噪模式、强度和抗风噪开关需要先停止后再修改；“打开声音设置”仍可使用。
 
 当前也可以复制为更面向用户的文件名：
 

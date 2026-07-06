@@ -168,8 +168,15 @@ Add these tests inside `clearline-app/src/main.rs` test module:
 
 ```rust
 #[test]
-fn running_lock_hint_is_chinese() {
-    assert_eq!(running_lock_hint(), "运行中需停止后修改");
+fn source_omits_removed_runtime_hint_copy() {
+    let source = include_str!("main.rs");
+    let removed_hint = String::from_utf8(vec![
+        232, 191, 144, 232, 161, 140, 228, 184, 173, 233, 156, 128, 229, 129, 156, 230,
+        173, 162, 229, 144, 142, 228, 191, 174, 230, 148, 185,
+    ])
+    .expect("valid UTF-8 test fixture");
+
+    assert!(!source.contains(&removed_hint));
 }
 
 #[test]
@@ -179,7 +186,6 @@ fn runtime_sensitive_controls_are_disabled_in_source() {
     assert!(source.contains("ui.add_enabled_ui(!is_running, |ui|"));
     assert!(source.contains("ui.add_enabled(!is_running, button)"));
     assert!(source.contains("TextEdit::singleline(&mut self.deepfilter_model_dir)"));
-    assert!(source.contains("运行中需停止后修改"));
 }
 ```
 
@@ -188,21 +194,15 @@ fn runtime_sensitive_controls_are_disabled_in_source() {
 Run:
 
 ```bash
-cargo test -p clearline-app running_lock_hint_is_chinese
+cargo test -p clearline-app source_omits_removed_runtime_hint_copy
 cargo test -p clearline-app runtime_sensitive_controls_are_disabled_in_source
 ```
 
-Expected: compile failure because `running_lock_hint` is missing, or test failure because source does not yet lock all controls.
+Expected: test failure if the removed reminder copy returns, or if source does not yet lock all controls.
 
-- [ ] **Step 3: Add running lock helper**
+- [ ] **Step 3: Keep runtime state implicit**
 
-Add this helper near other label helpers:
-
-```rust
-fn running_lock_hint() -> &'static str {
-    "运行中需停止后修改"
-}
-```
+Do not add a separate running lock helper or extra inline reminder. The disabled controls and the top start/stop button are enough.
 
 - [ ] **Step 4: Disable input device controls while running**
 
@@ -235,15 +235,6 @@ Change the refresh button from `ui.add(...)` to:
 
 ```rust
 ui.add_enabled(!is_running, refresh_button)
-```
-
-After the row, add:
-
-```rust
-if is_running {
-    ui.add_space(6.0);
-    ui.label(RichText::new(running_lock_hint()).size(13.0).color(ios_secondary_text()));
-}
 ```
 
 - [ ] **Step 5: Disable output device controls while running**
@@ -312,7 +303,7 @@ ui.add_enabled(!is_running, clear_button)
 Run:
 
 ```bash
-cargo test -p clearline-app running_lock_hint_is_chinese
+cargo test -p clearline-app source_omits_removed_runtime_hint_copy
 cargo test -p clearline-app runtime_sensitive_controls_are_disabled_in_source
 cargo test -p clearline-app
 ```
@@ -346,7 +337,7 @@ Add this bullet to the current MVP status list near UI bullets:
 Add this testing note near the manual usage/build section:
 
 ```markdown
-运行中修改设置：启动降噪后，输入/输出设备、降噪模式和 DeepFilterNet 模型目录需要先停止后再修改；“打开声音设置”仍可使用。
+运行中不展示额外锁定提示；“打开声音设置”仍可使用。
 ```
 
 - [ ] **Step 2: Run full WSL verification**
