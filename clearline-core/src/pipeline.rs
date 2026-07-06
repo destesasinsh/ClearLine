@@ -195,12 +195,32 @@ impl Default for PipelineMetrics {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioOutputTarget {
+    AudioDevice(DeviceId),
+    ClearLineVirtualMicrophone,
+}
+
+impl AudioOutputTarget {
+    pub fn audio_device_id(&self) -> Option<&DeviceId> {
+        match self {
+            Self::AudioDevice(device_id) => Some(device_id),
+            Self::ClearLineVirtualMicrophone => None,
+        }
+    }
+
+    pub fn is_clearline_virtual_microphone(&self) -> bool {
+        matches!(self, Self::ClearLineVirtualMicrophone)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineRuntimeInfo {
     input_format: AudioFrameFormat,
     output_format: AudioFrameFormat,
     suppressor: SuppressorRuntimeInfo,
     wind_noise_reduction_enabled: bool,
+    output_target: AudioOutputTarget,
 }
 
 impl PipelineRuntimeInfo {
@@ -208,24 +228,26 @@ impl PipelineRuntimeInfo {
         input_format: AudioFrameFormat,
         output_format: AudioFrameFormat,
         suppressor: SuppressorRuntimeInfo,
+        output_target: AudioOutputTarget,
     ) -> Self {
         Self {
             input_format,
             output_format,
             suppressor,
             wind_noise_reduction_enabled: false,
+            output_target,
         }
     }
 
-    pub fn input_format(self) -> AudioFrameFormat {
+    pub fn input_format(&self) -> AudioFrameFormat {
         self.input_format
     }
 
-    pub fn output_format(self) -> AudioFrameFormat {
+    pub fn output_format(&self) -> AudioFrameFormat {
         self.output_format
     }
 
-    pub fn suppressor(self) -> SuppressorRuntimeInfo {
+    pub fn suppressor(&self) -> SuppressorRuntimeInfo {
         self.suppressor
     }
 
@@ -234,8 +256,12 @@ impl PipelineRuntimeInfo {
         self
     }
 
-    pub fn wind_noise_reduction_enabled(self) -> bool {
+    pub fn wind_noise_reduction_enabled(&self) -> bool {
         self.wind_noise_reduction_enabled
+    }
+
+    pub fn output_target(&self) -> &AudioOutputTarget {
+        &self.output_target
     }
 }
 
@@ -305,11 +331,52 @@ fn append_converted_channels(
 }
 
 #[cfg(any(windows, test))]
+fn clearline_virtual_microphone_output_format(
+    sample_rate_hz: u32,
+    channels: u32,
+) -> ClearLineResult<AudioStreamFormat> {
+    if sample_rate_hz != 48_000 || channels != 1 {
+        return Err(ClearLineError::StreamBuild(format!(
+            "ClearLine Virtual Microphone expects 48000 Hz / 1 channel, driver reported {sample_rate_hz} Hz / {channels} channel(s)"
+        )));
+    }
+
+    Ok(AudioStreamFormat::new(sample_rate_hz, channels as u16))
+}
+
+#[cfg(any(windows, test))]
+fn append_virtual_microphone_pcm_i16(input: &[f32], input_channels: u16, output: &mut Vec<i16>) {
+    let input_channels = usize::from(input_channels.max(1));
+    output.reserve(input.len() / input_channels);
+
+    for frame in input.chunks_exact(input_channels) {
+        let mono = if input_channels == 1 {
+            frame[0]
+        } else {
+            frame.iter().copied().sum::<f32>() / input_channels as f32
+        };
+        output.push(f32_to_i16_pcm(mono));
+    }
+}
+
+#[cfg(any(windows, test))]
+fn f32_to_i16_pcm(sample: f32) -> i16 {
+    let sample = sample.clamp(-1.0, 1.0);
+    if sample <= -1.0 {
+        i16::MIN
+    } else {
+        (sample * i16::MAX as f32).round() as i16
+    }
+}
+
+#[cfg(any(windows, test))]
 #[derive(Debug, Default)]
 struct InputCallbackScratch {
     input: Vec<f32>,
     processed: Vec<f32>,
     converted: Vec<f32>,
+    #[cfg(windows)]
+    virtual_microphone_pcm: Vec<i16>,
 }
 
 #[cfg(any(windows, test))]
@@ -388,7 +455,7 @@ impl PipelineState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioPipelineConfig {
     input_device_id: DeviceId,
-    output_device_id: DeviceId,
+    output_target: AudioOutputTarget,
     suppressor_mode: SuppressorMode,
     suppression_strength: SuppressionStrength,
     wind_noise_reduction_enabled: bool,
@@ -403,7 +470,21 @@ impl AudioPipelineConfig {
     ) -> Self {
         Self {
             input_device_id,
-            output_device_id,
+            output_target: AudioOutputTarget::AudioDevice(output_device_id),
+            suppressor_mode,
+            suppression_strength: SuppressionStrength::default(),
+            wind_noise_reduction_enabled: false,
+            deepfilternet_model_bundle: None,
+        }
+    }
+
+    pub fn for_virtual_microphone(
+        input_device_id: DeviceId,
+        suppressor_mode: SuppressorMode,
+    ) -> Self {
+        Self {
+            input_device_id,
+            output_target: AudioOutputTarget::ClearLineVirtualMicrophone,
             suppressor_mode,
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
@@ -415,8 +496,12 @@ impl AudioPipelineConfig {
         &self.input_device_id
     }
 
-    pub fn output_device_id(&self) -> &DeviceId {
-        &self.output_device_id
+    pub fn output_device_id(&self) -> Option<&DeviceId> {
+        self.output_target.audio_device_id()
+    }
+
+    pub fn output_target(&self) -> &AudioOutputTarget {
+        &self.output_target
     }
 
     pub fn suppressor_mode(&self) -> SuppressorMode {
@@ -582,240 +667,400 @@ impl AudioPipeline {
     fn start_platform_streams(&mut self, config: &AudioPipelineConfig) -> ClearLineResult<()> {
         let host = cpal::default_host();
         let input_device = resolve_input_device(&host, config.input_device_id())?;
-        let output_device = resolve_output_device(&host, config.output_device_id())?;
 
         let input_supported_config = input_device
             .default_input_config()
             .map_err(|error| ClearLineError::StreamBuild(error.to_string()))?;
-        let output_supported_config = output_device
-            .default_output_config()
-            .map_err(|error| ClearLineError::StreamBuild(error.to_string()))?;
-
         let input_sample_format = input_supported_config.sample_format();
-        let output_sample_format = output_supported_config.sample_format();
         let input_stream_config = input_supported_config.config();
-        let mut output_stream_config = output_supported_config.config();
         let input_stream_format = AudioStreamFormat::from_cpal_config(&input_stream_config);
-        let output_stream_format = passthrough_output_format(
-            input_stream_format,
-            AudioStreamFormat::from_cpal_config(&output_stream_config),
-        );
-        output_stream_config.sample_rate = output_stream_format.sample_rate_hz;
-        output_stream_config.channels = output_stream_format.channels;
 
-        let sample_buffer_capacity =
-            buffer_capacity_samples(&input_stream_config, &output_stream_config);
-        let sample_buffer = AudioSampleBuffer::with_prebuffer(
-            sample_buffer_capacity,
-            startup_prebuffer_samples(&output_stream_config),
-        );
-        let meter = self.level_meter.clone();
-        let suppressor = create_suppressor_with_deepfilternet_bundle(
-            config.suppressor_mode(),
-            AudioFrameFormat::new(
-                input_stream_format.sample_rate_hz,
-                input_stream_format.channels,
-            ),
-            config.suppression_strength(),
-            config.deepfilternet_model_bundle().cloned(),
-        );
-        let runtime_info = PipelineRuntimeInfo::new(
-            AudioFrameFormat::new(
-                input_stream_format.sample_rate_hz,
-                input_stream_format.channels,
-            ),
-            AudioFrameFormat::new(
-                output_stream_format.sample_rate_hz,
-                output_stream_format.channels,
-            ),
-            suppressor.runtime_info(),
-        )
-        .with_wind_noise_reduction(config.wind_noise_reduction_enabled());
-        let wind_noise_reducer = WindNoiseReducer::new(
-            AudioFrameFormat::new(
-                input_stream_format.sample_rate_hz,
-                input_stream_format.channels,
-            ),
-            if config.wind_noise_reduction_enabled() {
-                WindNoiseConfig::enabled()
-            } else {
-                WindNoiseConfig::default()
-            },
-        );
+        match config.output_target() {
+            AudioOutputTarget::AudioDevice(output_device_id) => {
+                let output_device = resolve_output_device(&host, output_device_id)?;
+                let output_supported_config = output_device
+                    .default_output_config()
+                    .map_err(|error| ClearLineError::StreamBuild(error.to_string()))?;
+                let output_sample_format = output_supported_config.sample_format();
+                let mut output_stream_config = output_supported_config.config();
+                let output_stream_format = passthrough_output_format(
+                    input_stream_format,
+                    AudioStreamFormat::from_cpal_config(&output_stream_config),
+                );
+                output_stream_config.sample_rate = output_stream_format.sample_rate_hz;
+                output_stream_config.channels = output_stream_format.channels;
 
-        let input_stream = match input_sample_format {
-            SampleFormat::I8 => build_input_passthrough_stream::<i8>(
-                &input_device,
-                input_stream_config,
-                meter,
-                sample_buffer.clone(),
-                suppressor,
-                wind_noise_reducer,
-                input_stream_format.channels,
-                output_stream_format.channels,
-            ),
-            SampleFormat::I16 => build_input_passthrough_stream::<i16>(
-                &input_device,
-                input_stream_config,
-                meter,
-                sample_buffer.clone(),
-                suppressor,
-                wind_noise_reducer,
-                input_stream_format.channels,
-                output_stream_format.channels,
-            ),
-            SampleFormat::I32 => build_input_passthrough_stream::<i32>(
-                &input_device,
-                input_stream_config,
-                meter,
-                sample_buffer.clone(),
-                suppressor,
-                wind_noise_reducer,
-                input_stream_format.channels,
-                output_stream_format.channels,
-            ),
-            SampleFormat::I64 => build_input_passthrough_stream::<i64>(
-                &input_device,
-                input_stream_config,
-                meter,
-                sample_buffer.clone(),
-                suppressor,
-                wind_noise_reducer,
-                input_stream_format.channels,
-                output_stream_format.channels,
-            ),
-            SampleFormat::U8 => build_input_passthrough_stream::<u8>(
-                &input_device,
-                input_stream_config,
-                meter,
-                sample_buffer.clone(),
-                suppressor,
-                wind_noise_reducer,
-                input_stream_format.channels,
-                output_stream_format.channels,
-            ),
-            SampleFormat::U16 => build_input_passthrough_stream::<u16>(
-                &input_device,
-                input_stream_config,
-                meter,
-                sample_buffer.clone(),
-                suppressor,
-                wind_noise_reducer,
-                input_stream_format.channels,
-                output_stream_format.channels,
-            ),
-            SampleFormat::U32 => build_input_passthrough_stream::<u32>(
-                &input_device,
-                input_stream_config,
-                meter,
-                sample_buffer.clone(),
-                suppressor,
-                wind_noise_reducer,
-                input_stream_format.channels,
-                output_stream_format.channels,
-            ),
-            SampleFormat::U64 => build_input_passthrough_stream::<u64>(
-                &input_device,
-                input_stream_config,
-                meter,
-                sample_buffer.clone(),
-                suppressor,
-                wind_noise_reducer,
-                input_stream_format.channels,
-                output_stream_format.channels,
-            ),
-            SampleFormat::F32 => build_input_passthrough_stream::<f32>(
-                &input_device,
-                input_stream_config,
-                meter,
-                sample_buffer.clone(),
-                suppressor,
-                wind_noise_reducer,
-                input_stream_format.channels,
-                output_stream_format.channels,
-            ),
-            SampleFormat::F64 => build_input_passthrough_stream::<f64>(
-                &input_device,
-                input_stream_config,
-                meter,
-                sample_buffer.clone(),
-                suppressor,
-                wind_noise_reducer,
-                input_stream_format.channels,
-                output_stream_format.channels,
-            ),
-            unsupported => Err(ClearLineError::UnsupportedSampleFormat(format!(
-                "input {unsupported}"
-            ))),
-        }?;
+                let sample_buffer_capacity =
+                    buffer_capacity_samples(&input_stream_config, &output_stream_config);
+                let sample_buffer = AudioSampleBuffer::with_prebuffer(
+                    sample_buffer_capacity,
+                    startup_prebuffer_samples(&output_stream_config),
+                );
+                let meter = self.level_meter.clone();
+                let suppressor = create_suppressor_with_deepfilternet_bundle(
+                    config.suppressor_mode(),
+                    AudioFrameFormat::new(
+                        input_stream_format.sample_rate_hz,
+                        input_stream_format.channels,
+                    ),
+                    config.suppression_strength(),
+                    config.deepfilternet_model_bundle().cloned(),
+                );
+                let runtime_info = PipelineRuntimeInfo::new(
+                    AudioFrameFormat::new(
+                        input_stream_format.sample_rate_hz,
+                        input_stream_format.channels,
+                    ),
+                    AudioFrameFormat::new(
+                        output_stream_format.sample_rate_hz,
+                        output_stream_format.channels,
+                    ),
+                    suppressor.runtime_info(),
+                    config.output_target().clone(),
+                )
+                .with_wind_noise_reduction(config.wind_noise_reduction_enabled());
+                let wind_noise_reducer = WindNoiseReducer::new(
+                    AudioFrameFormat::new(
+                        input_stream_format.sample_rate_hz,
+                        input_stream_format.channels,
+                    ),
+                    if config.wind_noise_reduction_enabled() {
+                        WindNoiseConfig::enabled()
+                    } else {
+                        WindNoiseConfig::default()
+                    },
+                );
 
-        let output_stream = match output_sample_format {
-            SampleFormat::I8 => build_output_passthrough_stream::<i8>(
-                &output_device,
-                output_stream_config,
-                sample_buffer.clone(),
-            ),
-            SampleFormat::I16 => build_output_passthrough_stream::<i16>(
-                &output_device,
-                output_stream_config,
-                sample_buffer.clone(),
-            ),
-            SampleFormat::I32 => build_output_passthrough_stream::<i32>(
-                &output_device,
-                output_stream_config,
-                sample_buffer.clone(),
-            ),
-            SampleFormat::I64 => build_output_passthrough_stream::<i64>(
-                &output_device,
-                output_stream_config,
-                sample_buffer.clone(),
-            ),
-            SampleFormat::U8 => build_output_passthrough_stream::<u8>(
-                &output_device,
-                output_stream_config,
-                sample_buffer.clone(),
-            ),
-            SampleFormat::U16 => build_output_passthrough_stream::<u16>(
-                &output_device,
-                output_stream_config,
-                sample_buffer.clone(),
-            ),
-            SampleFormat::U32 => build_output_passthrough_stream::<u32>(
-                &output_device,
-                output_stream_config,
-                sample_buffer.clone(),
-            ),
-            SampleFormat::U64 => build_output_passthrough_stream::<u64>(
-                &output_device,
-                output_stream_config,
-                sample_buffer.clone(),
-            ),
-            SampleFormat::F32 => build_output_passthrough_stream::<f32>(
-                &output_device,
-                output_stream_config,
-                sample_buffer.clone(),
-            ),
-            SampleFormat::F64 => build_output_passthrough_stream::<f64>(
-                &output_device,
-                output_stream_config,
-                sample_buffer.clone(),
-            ),
-            unsupported => Err(ClearLineError::UnsupportedSampleFormat(format!(
-                "output {unsupported}"
-            ))),
-        }?;
+                let input_stream = match input_sample_format {
+                    SampleFormat::I8 => build_input_passthrough_stream::<i8>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        sample_buffer.clone(),
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                        output_stream_format.channels,
+                    ),
+                    SampleFormat::I16 => build_input_passthrough_stream::<i16>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        sample_buffer.clone(),
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                        output_stream_format.channels,
+                    ),
+                    SampleFormat::I32 => build_input_passthrough_stream::<i32>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        sample_buffer.clone(),
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                        output_stream_format.channels,
+                    ),
+                    SampleFormat::I64 => build_input_passthrough_stream::<i64>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        sample_buffer.clone(),
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                        output_stream_format.channels,
+                    ),
+                    SampleFormat::U8 => build_input_passthrough_stream::<u8>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        sample_buffer.clone(),
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                        output_stream_format.channels,
+                    ),
+                    SampleFormat::U16 => build_input_passthrough_stream::<u16>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        sample_buffer.clone(),
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                        output_stream_format.channels,
+                    ),
+                    SampleFormat::U32 => build_input_passthrough_stream::<u32>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        sample_buffer.clone(),
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                        output_stream_format.channels,
+                    ),
+                    SampleFormat::U64 => build_input_passthrough_stream::<u64>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        sample_buffer.clone(),
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                        output_stream_format.channels,
+                    ),
+                    SampleFormat::F32 => build_input_passthrough_stream::<f32>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        sample_buffer.clone(),
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                        output_stream_format.channels,
+                    ),
+                    SampleFormat::F64 => build_input_passthrough_stream::<f64>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        sample_buffer.clone(),
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                        output_stream_format.channels,
+                    ),
+                    unsupported => Err(ClearLineError::UnsupportedSampleFormat(format!(
+                        "input {unsupported}"
+                    ))),
+                }?;
 
-        output_stream
-            .play()
-            .map_err(|error| ClearLineError::StreamPlay(error.to_string()))?;
-        input_stream
-            .play()
-            .map_err(|error| ClearLineError::StreamPlay(error.to_string()))?;
+                let output_stream = match output_sample_format {
+                    SampleFormat::I8 => build_output_passthrough_stream::<i8>(
+                        &output_device,
+                        output_stream_config,
+                        sample_buffer.clone(),
+                    ),
+                    SampleFormat::I16 => build_output_passthrough_stream::<i16>(
+                        &output_device,
+                        output_stream_config,
+                        sample_buffer.clone(),
+                    ),
+                    SampleFormat::I32 => build_output_passthrough_stream::<i32>(
+                        &output_device,
+                        output_stream_config,
+                        sample_buffer.clone(),
+                    ),
+                    SampleFormat::I64 => build_output_passthrough_stream::<i64>(
+                        &output_device,
+                        output_stream_config,
+                        sample_buffer.clone(),
+                    ),
+                    SampleFormat::U8 => build_output_passthrough_stream::<u8>(
+                        &output_device,
+                        output_stream_config,
+                        sample_buffer.clone(),
+                    ),
+                    SampleFormat::U16 => build_output_passthrough_stream::<u16>(
+                        &output_device,
+                        output_stream_config,
+                        sample_buffer.clone(),
+                    ),
+                    SampleFormat::U32 => build_output_passthrough_stream::<u32>(
+                        &output_device,
+                        output_stream_config,
+                        sample_buffer.clone(),
+                    ),
+                    SampleFormat::U64 => build_output_passthrough_stream::<u64>(
+                        &output_device,
+                        output_stream_config,
+                        sample_buffer.clone(),
+                    ),
+                    SampleFormat::F32 => build_output_passthrough_stream::<f32>(
+                        &output_device,
+                        output_stream_config,
+                        sample_buffer.clone(),
+                    ),
+                    SampleFormat::F64 => build_output_passthrough_stream::<f64>(
+                        &output_device,
+                        output_stream_config,
+                        sample_buffer.clone(),
+                    ),
+                    unsupported => Err(ClearLineError::UnsupportedSampleFormat(format!(
+                        "output {unsupported}"
+                    ))),
+                }?;
 
-        self.output_stream = Some(output_stream);
-        self.input_stream = Some(input_stream);
-        self.sample_buffer = Some(sample_buffer);
-        self.runtime_info = Some(runtime_info);
+                output_stream
+                    .play()
+                    .map_err(|error| ClearLineError::StreamPlay(error.to_string()))?;
+                input_stream
+                    .play()
+                    .map_err(|error| ClearLineError::StreamPlay(error.to_string()))?;
+
+                self.output_stream = Some(output_stream);
+                self.input_stream = Some(input_stream);
+                self.sample_buffer = Some(sample_buffer);
+                self.runtime_info = Some(runtime_info);
+            }
+            AudioOutputTarget::ClearLineVirtualMicrophone => {
+                let virtual_control = crate::virtual_mic::VirtualMicControl::new();
+                let ping = virtual_control.ping()?;
+                let output_stream_format = clearline_virtual_microphone_output_format(
+                    ping.sample_rate_hz(),
+                    ping.channels(),
+                )?;
+                if input_stream_format.sample_rate_hz != output_stream_format.sample_rate_hz {
+                    return Err(ClearLineError::StreamBuild(format!(
+                        "ClearLine Virtual Microphone output currently requires a 48000 Hz input stream; selected input uses {} Hz",
+                        input_stream_format.sample_rate_hz
+                    )));
+                }
+
+                let meter = self.level_meter.clone();
+                let suppressor = create_suppressor_with_deepfilternet_bundle(
+                    config.suppressor_mode(),
+                    AudioFrameFormat::new(
+                        input_stream_format.sample_rate_hz,
+                        input_stream_format.channels,
+                    ),
+                    config.suppression_strength(),
+                    config.deepfilternet_model_bundle().cloned(),
+                );
+                let runtime_info = PipelineRuntimeInfo::new(
+                    AudioFrameFormat::new(
+                        input_stream_format.sample_rate_hz,
+                        input_stream_format.channels,
+                    ),
+                    AudioFrameFormat::new(
+                        output_stream_format.sample_rate_hz,
+                        output_stream_format.channels,
+                    ),
+                    suppressor.runtime_info(),
+                    config.output_target().clone(),
+                )
+                .with_wind_noise_reduction(config.wind_noise_reduction_enabled());
+                let wind_noise_reducer = WindNoiseReducer::new(
+                    AudioFrameFormat::new(
+                        input_stream_format.sample_rate_hz,
+                        input_stream_format.channels,
+                    ),
+                    if config.wind_noise_reduction_enabled() {
+                        WindNoiseConfig::enabled()
+                    } else {
+                        WindNoiseConfig::default()
+                    },
+                );
+
+                let input_stream = match input_sample_format {
+                    SampleFormat::I8 => build_input_virtual_microphone_stream::<i8>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        virtual_control,
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                    ),
+                    SampleFormat::I16 => build_input_virtual_microphone_stream::<i16>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        virtual_control,
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                    ),
+                    SampleFormat::I32 => build_input_virtual_microphone_stream::<i32>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        virtual_control,
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                    ),
+                    SampleFormat::I64 => build_input_virtual_microphone_stream::<i64>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        virtual_control,
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                    ),
+                    SampleFormat::U8 => build_input_virtual_microphone_stream::<u8>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        virtual_control,
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                    ),
+                    SampleFormat::U16 => build_input_virtual_microphone_stream::<u16>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        virtual_control,
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                    ),
+                    SampleFormat::U32 => build_input_virtual_microphone_stream::<u32>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        virtual_control,
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                    ),
+                    SampleFormat::U64 => build_input_virtual_microphone_stream::<u64>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        virtual_control,
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                    ),
+                    SampleFormat::F32 => build_input_virtual_microphone_stream::<f32>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        virtual_control,
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                    ),
+                    SampleFormat::F64 => build_input_virtual_microphone_stream::<f64>(
+                        &input_device,
+                        input_stream_config,
+                        meter,
+                        virtual_control,
+                        suppressor,
+                        wind_noise_reducer,
+                        input_stream_format.channels,
+                    ),
+                    unsupported => Err(ClearLineError::UnsupportedSampleFormat(format!(
+                        "input {unsupported}"
+                    ))),
+                }?;
+
+                input_stream
+                    .play()
+                    .map_err(|error| ClearLineError::StreamPlay(error.to_string()))?;
+
+                self.output_stream = None;
+                self.input_stream = Some(input_stream);
+                self.sample_buffer = None;
+                self.runtime_info = Some(runtime_info);
+            }
+        }
+
         Ok(())
     }
 
@@ -959,6 +1204,56 @@ where
 }
 
 #[cfg(windows)]
+fn build_input_virtual_microphone_stream<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    meter: LevelMeter,
+    virtual_control: crate::virtual_mic::VirtualMicControl,
+    mut suppressor: Box<dyn crate::suppressor::NoiseSuppressor>,
+    mut wind_noise_reducer: WindNoiseReducer,
+    input_channels: u16,
+) -> ClearLineResult<cpal::Stream>
+where
+    T: SizedSample + Sample + Send + 'static,
+    f32: FromSample<T>,
+{
+    let mut scratch = InputCallbackScratch::default();
+
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                scratch.copy_from_samples(data);
+                scratch.prepare_processed_buffer();
+
+                meter.update_from_f32_samples(&scratch.input);
+                wind_noise_reducer.process_interleaved(&mut scratch.input);
+                if let Err(error) = suppressor.process(&scratch.input, &mut scratch.processed) {
+                    eprintln!("ClearLine suppressor error: {error}");
+                    return;
+                }
+
+                scratch.virtual_microphone_pcm.clear();
+                append_virtual_microphone_pcm_i16(
+                    &scratch.processed,
+                    input_channels,
+                    &mut scratch.virtual_microphone_pcm,
+                );
+                if let Err(error) =
+                    virtual_control.write_pcm_i16_mono_48k(&scratch.virtual_microphone_pcm)
+                {
+                    eprintln!("ClearLine virtual microphone output error: {error}");
+                }
+            },
+            move |error| {
+                eprintln!("ClearLine input stream error: {error}");
+            },
+            None,
+        )
+        .map_err(|error| ClearLineError::StreamBuild(error.to_string()))
+}
+
+#[cfg(windows)]
 fn build_output_passthrough_stream<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
@@ -1013,8 +1308,12 @@ mod tests {
         assert_eq!(pipeline.state(), &PipelineState::Running);
         assert_eq!(pipeline.config(), Some(&config));
         assert_eq!(
-            pipeline.config().unwrap().output_device_id().as_str(),
-            "out-1"
+            pipeline
+                .config()
+                .unwrap()
+                .output_device_id()
+                .map(DeviceId::as_str),
+            Some("out-1")
         );
 
         pipeline.stop();
@@ -1204,6 +1503,7 @@ mod tests {
             AudioFrameFormat::new(48_000, 1),
             AudioFrameFormat::new(48_000, 2),
             suppressor,
+            AudioOutputTarget::AudioDevice(DeviceId::new("out-1")),
         );
 
         assert_eq!(info.input_format(), AudioFrameFormat::new(48_000, 1));
@@ -1240,6 +1540,59 @@ mod tests {
         let config = config.with_suppression_strength(SuppressionStrength::Strong);
 
         assert_eq!(config.suppression_strength(), SuppressionStrength::Strong);
+    }
+
+    #[test]
+    fn pipeline_config_defaults_to_audio_device_output_target() {
+        let config = AudioPipelineConfig::new(
+            DeviceId::new("mic-1"),
+            DeviceId::new("out-1"),
+            SuppressorMode::LowLatency,
+        );
+
+        assert_eq!(
+            config.output_target(),
+            &AudioOutputTarget::AudioDevice(DeviceId::new("out-1"))
+        );
+        assert_eq!(
+            config.output_device_id().map(DeviceId::as_str),
+            Some("out-1")
+        );
+    }
+
+    #[test]
+    fn pipeline_config_can_target_clearline_virtual_microphone() {
+        let config = AudioPipelineConfig::for_virtual_microphone(
+            DeviceId::new("mic-1"),
+            SuppressorMode::HighQuality,
+        );
+
+        assert_eq!(config.input_device_id().as_str(), "mic-1");
+        assert_eq!(
+            config.output_target(),
+            &AudioOutputTarget::ClearLineVirtualMicrophone
+        );
+        assert_eq!(config.output_device_id(), None);
+    }
+
+    #[test]
+    fn runtime_info_exposes_output_target() {
+        let info = PipelineRuntimeInfo::new(
+            AudioFrameFormat::new(48_000, 1),
+            AudioFrameFormat::new(48_000, 1),
+            SuppressorRuntimeInfo::new(
+                SuppressorMode::LowLatency,
+                "nnnoiseless-rnnoise",
+                480,
+                true,
+            ),
+            AudioOutputTarget::ClearLineVirtualMicrophone,
+        );
+
+        assert_eq!(
+            info.output_target(),
+            &AudioOutputTarget::ClearLineVirtualMicrophone
+        );
     }
 
     #[test]
@@ -1304,6 +1657,47 @@ mod tests {
         append_converted_channels(&[0.25, 0.75, -0.25, 0.25], 2, 1, &mut output);
 
         assert_eq!(output, [0.5, 0.0]);
+    }
+
+    #[test]
+    fn virtual_microphone_pcm_conversion_mixes_stereo_to_mono_i16() {
+        let mut output = Vec::new();
+
+        append_virtual_microphone_pcm_i16(&[0.25, 0.75, -0.25, 0.25], 2, &mut output);
+
+        assert_eq!(output, [16_384, 0]);
+    }
+
+    #[test]
+    fn virtual_microphone_pcm_conversion_clamps_to_i16_range() {
+        let mut output = Vec::new();
+
+        append_virtual_microphone_pcm_i16(&[-2.0, 2.0], 1, &mut output);
+
+        assert_eq!(output, [i16::MIN, i16::MAX]);
+    }
+
+    #[test]
+    fn virtual_microphone_output_format_requires_driver_contract() {
+        assert_eq!(
+            clearline_virtual_microphone_output_format(48_000, 1).unwrap(),
+            AudioStreamFormat::new(48_000, 1)
+        );
+
+        assert!(clearline_virtual_microphone_output_format(44_100, 1).is_err());
+        assert!(clearline_virtual_microphone_output_format(48_000, 2).is_err());
+    }
+
+    #[test]
+    fn virtual_microphone_pipeline_source_writes_processed_pcm_to_driver() {
+        let source = include_str!("pipeline.rs");
+        let builder_symbol = ["build_input", "_virtual_microphone_stream"].concat();
+        let write_symbol = ["write_pcm", "_i16_mono_48k"].concat();
+        let control_symbol = ["VirtualMic", "Control::new"].concat();
+
+        assert!(source.contains(&builder_symbol));
+        assert!(source.contains(&write_symbol));
+        assert!(source.contains(&control_symbol));
     }
 
     #[test]

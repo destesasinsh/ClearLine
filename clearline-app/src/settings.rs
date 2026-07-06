@@ -9,6 +9,8 @@ pub const MODE_HIGH_QUALITY: &str = "high_quality";
 pub const STRENGTH_GENTLE: &str = "gentle";
 pub const STRENGTH_BALANCED: &str = "balanced";
 pub const STRENGTH_STRONG: &str = "strong";
+pub const OUTPUT_TARGET_VIRTUAL_MIC: &str = "clearline_virtual_microphone";
+pub const OUTPUT_TARGET_AUDIO_DEVICE: &str = "audio_device";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedSettings {
@@ -22,6 +24,8 @@ pub struct PersistedSettings {
     pub output_device_id: Option<String>,
     #[serde(default)]
     pub output_device_name: Option<String>,
+    #[serde(default = "default_output_target")]
+    pub output_target: String,
     #[serde(default = "default_suppressor_mode")]
     pub suppressor_mode: String,
     #[serde(default = "default_suppression_strength")]
@@ -40,6 +44,7 @@ impl Default for PersistedSettings {
             input_device_name: None,
             output_device_id: None,
             output_device_name: None,
+            output_target: OUTPUT_TARGET_VIRTUAL_MIC.to_owned(),
             suppressor_mode: MODE_LOW_LATENCY.to_owned(),
             suppression_strength: STRENGTH_BALANCED.to_owned(),
             wind_noise_reduction_enabled: false,
@@ -60,11 +65,36 @@ fn default_suppression_strength() -> String {
     STRENGTH_BALANCED.to_owned()
 }
 
+fn default_output_target() -> String {
+    OUTPUT_TARGET_VIRTUAL_MIC.to_owned()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputTargetSetting {
+    ClearLineVirtualMicrophone,
+    AudioDevice,
+}
+
 pub fn suppressor_mode_to_setting(mode: clearline_core::SuppressorMode) -> &'static str {
     match mode {
         clearline_core::SuppressorMode::Bypass => MODE_LOW_LATENCY,
         clearline_core::SuppressorMode::LowLatency => MODE_LOW_LATENCY,
         clearline_core::SuppressorMode::HighQuality => MODE_HIGH_QUALITY,
+    }
+}
+
+pub fn output_target_to_setting(target: clearline_core::AudioOutputTarget) -> &'static str {
+    match target {
+        clearline_core::AudioOutputTarget::ClearLineVirtualMicrophone => OUTPUT_TARGET_VIRTUAL_MIC,
+        clearline_core::AudioOutputTarget::AudioDevice(_) => OUTPUT_TARGET_AUDIO_DEVICE,
+    }
+}
+
+pub fn output_target_from_setting(value: &str) -> OutputTargetSetting {
+    match value {
+        OUTPUT_TARGET_AUDIO_DEVICE => OutputTargetSetting::AudioDevice,
+        OUTPUT_TARGET_VIRTUAL_MIC => OutputTargetSetting::ClearLineVirtualMicrophone,
+        _ => OutputTargetSetting::ClearLineVirtualMicrophone,
     }
 }
 
@@ -177,6 +207,7 @@ mod tests {
         let settings = PersistedSettings::default();
 
         assert_eq!(settings.version, 1);
+        assert_eq!(settings.output_target, OUTPUT_TARGET_VIRTUAL_MIC);
         assert_eq!(settings.suppressor_mode, "low_latency");
         assert_eq!(settings.suppression_strength, "balanced");
         assert!(!settings.wind_noise_reduction_enabled);
@@ -191,6 +222,7 @@ mod tests {
             input_device_name: Some("MCHOSE V9 Turbo+".to_owned()),
             output_device_id: Some("output-id".to_owned()),
             output_device_name: Some("VB-CABLE Input".to_owned()),
+            output_target: OUTPUT_TARGET_AUDIO_DEVICE.to_owned(),
             suppressor_mode: "high_quality".to_owned(),
             suppression_strength: "strong".to_owned(),
             wind_noise_reduction_enabled: true,
@@ -241,6 +273,24 @@ mod tests {
         assert_eq!(
             suppression_strength_from_setting("unknown"),
             clearline_core::SuppressionStrength::Balanced
+        );
+        assert_eq!(
+            output_target_to_setting(clearline_core::AudioOutputTarget::ClearLineVirtualMicrophone),
+            OUTPUT_TARGET_VIRTUAL_MIC
+        );
+        assert_eq!(
+            output_target_to_setting(clearline_core::AudioOutputTarget::AudioDevice(
+                clearline_core::DeviceId::new("out-1")
+            )),
+            OUTPUT_TARGET_AUDIO_DEVICE
+        );
+        assert_eq!(
+            output_target_from_setting(OUTPUT_TARGET_AUDIO_DEVICE),
+            OutputTargetSetting::AudioDevice
+        );
+        assert_eq!(
+            output_target_from_setting("unknown"),
+            OutputTargetSetting::ClearLineVirtualMicrophone
         );
     }
 

@@ -6,15 +6,17 @@ mod windows_settings;
 use std::{fs, path::Path, sync::Arc, time::Duration};
 
 use clearline_core::{
-    AudioFrameFormat, AudioInputDevice, AudioOutputDevice, AudioPipeline, AudioPipelineConfig,
-    ClearLineError, CpalDeviceEnumerator, DeepFilterNetModelBundle, DeviceEnumerator, DeviceId,
-    PipelineMetrics, PipelineRuntimeInfo, PipelineState, SuppressionStrength, SuppressorMode,
+    AudioFrameFormat, AudioInputDevice, AudioOutputDevice, AudioOutputTarget, AudioPipeline,
+    AudioPipelineConfig, ClearLineError, CpalDeviceEnumerator, DeepFilterNetModelBundle,
+    DeviceEnumerator, DeviceId, PipelineMetrics, PipelineRuntimeInfo, PipelineState,
+    SuppressionStrength, SuppressorMode,
 };
 use eframe::egui;
 use egui::{Color32, FontData, FontDefinitions, FontFamily, RichText, Stroke, Vec2};
 use settings::{
-    suppression_strength_from_setting, suppression_strength_to_setting,
-    suppressor_mode_from_setting, suppressor_mode_to_setting, PersistedSettings, SettingsStore,
+    output_target_from_setting, output_target_to_setting, suppression_strength_from_setting,
+    suppression_strength_to_setting, suppressor_mode_from_setting, suppressor_mode_to_setting,
+    OutputTargetSetting, PersistedSettings, SettingsStore,
 };
 
 const WINDOW_SCALE: f32 = 1.3;
@@ -61,6 +63,7 @@ struct ClearLineApp {
     output_devices: Vec<AudioOutputDevice>,
     selected_device_id: Option<DeviceId>,
     selected_output_device_id: Option<DeviceId>,
+    output_target: OutputTargetSelection,
     suppressor_mode: SuppressorModeSelection,
     suppression_strength: SuppressionStrength,
     wind_noise_reduction_enabled: bool,
@@ -95,6 +98,19 @@ impl SuppressorModeSelection {
     fn value(self) -> SuppressorMode {
         self.0
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputTargetSelection {
+    ClearLineVirtualMicrophone,
+    AudioDevice,
+}
+
+impl OutputTargetSelection {
+    const ALL: [OutputTargetSelection; 2] = [
+        OutputTargetSelection::ClearLineVirtualMicrophone,
+        OutputTargetSelection::AudioDevice,
+    ];
 }
 
 fn user_selectable_suppressor_modes() -> [SuppressorMode; 2] {
@@ -210,6 +226,7 @@ impl ClearLineApp {
             output_devices: Vec::new(),
             selected_device_id: None,
             selected_output_device_id: None,
+            output_target: OutputTargetSelection::ClearLineVirtualMicrophone,
             suppressor_mode: SuppressorModeSelection(default_suppressor_mode()),
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
@@ -351,6 +368,12 @@ impl ClearLineApp {
             SuppressorModeSelection(suppressor_mode_from_setting(&settings.suppressor_mode));
         self.suppression_strength =
             suppression_strength_from_setting(&settings.suppression_strength);
+        self.output_target = match output_target_from_setting(&settings.output_target) {
+            OutputTargetSetting::ClearLineVirtualMicrophone => {
+                OutputTargetSelection::ClearLineVirtualMicrophone
+            }
+            OutputTargetSetting::AudioDevice => OutputTargetSelection::AudioDevice,
+        };
         self.wind_noise_reduction_enabled = settings.wind_noise_reduction_enabled;
         self.deepfilter_model_dir = settings.deepfilter_model_dir.clone();
 
@@ -398,6 +421,17 @@ impl ClearLineApp {
                 .as_ref()
                 .map(|id| id.as_str().to_owned()),
             output_device_name: output.map(|device| device.name().to_owned()),
+            output_target: output_target_to_setting(match self.output_target {
+                OutputTargetSelection::ClearLineVirtualMicrophone => {
+                    AudioOutputTarget::ClearLineVirtualMicrophone
+                }
+                OutputTargetSelection::AudioDevice => AudioOutputTarget::AudioDevice(
+                    self.selected_output_device_id
+                        .clone()
+                        .unwrap_or_else(|| DeviceId::new("")),
+                ),
+            })
+            .to_owned(),
             suppressor_mode: suppressor_mode_to_setting(self.suppressor_mode.value()).to_owned(),
             suppression_strength: suppression_strength_to_setting(self.suppression_strength)
                 .to_owned(),
@@ -430,18 +464,28 @@ impl ClearLineApp {
             self.status_message = "启动前请先选择麦克风".to_owned();
             return;
         };
-        let Some(output_device_id) = self.selected_output_device_id.clone() else {
-            self.pipeline.fail("未选择输出设备");
-            self.status_message = "启动前请先选择输出设备".to_owned();
-            return;
+        let output_device_id = match self.output_target {
+            OutputTargetSelection::ClearLineVirtualMicrophone => None,
+            OutputTargetSelection::AudioDevice => match self.selected_output_device_id.clone() {
+                Some(output_device_id) => Some(output_device_id),
+                None => {
+                    self.pipeline.fail("未选择输出设备");
+                    self.status_message = "启动前请先选择输出设备".to_owned();
+                    return;
+                }
+            },
         };
 
         let mode = self.suppressor_mode.value();
-        let output_label = self.selected_output_device_label();
+        let output_label =
+            selected_output_target_label(self.output_target, &self.selected_output_device_label());
         let model_warning = deepfilter_startup_warning(mode, &self.deepfilter_model_dir);
-        let mut config = AudioPipelineConfig::new(device_id, output_device_id, mode)
-            .with_suppression_strength(self.suppression_strength)
-            .with_wind_noise_reduction(self.wind_noise_reduction_enabled);
+        let mut config = match output_device_id {
+            Some(output_device_id) => AudioPipelineConfig::new(device_id, output_device_id, mode),
+            None => AudioPipelineConfig::for_virtual_microphone(device_id, mode),
+        }
+        .with_suppression_strength(self.suppression_strength)
+        .with_wind_noise_reduction(self.wind_noise_reduction_enabled);
         if mode == SuppressorMode::HighQuality {
             if let Some(bundle) = deepfilter_model_bundle_for_pipeline(&self.deepfilter_model_dir) {
                 config = config.with_deepfilternet_model_bundle(bundle);
@@ -575,9 +619,10 @@ impl ClearLineApp {
 
     fn header(&mut self, ui: &mut egui::Ui) {
         let is_running = self.pipeline.state().is_running();
-        let can_start = can_start_pipeline(
+        let can_start = can_start_pipeline_for_target(
             self.pipeline.state(),
             self.selected_device_id.is_some(),
+            self.output_target,
             self.selected_output_device_id.is_some(),
         );
 
@@ -667,41 +712,77 @@ impl ClearLineApp {
             ui.set_min_width(ui.available_width());
             section_title(
                 ui,
-                "输出设备",
-                "选择现有虚拟音频线或播放设备；处理后输出会自动适配声道",
+                "输出目标",
+                "默认写入内置虚拟麦克风，也可切换到播放设备调试",
             );
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
-                let output_devices = self.output_devices.clone();
-                ui.add_enabled_ui(!is_running, |ui| {
-                    egui::ComboBox::from_id_salt("output-device-selector")
-                        .width(ui.available_width() - 92.0)
-                        .selected_text(self.selected_output_device_label())
-                        .show_ui(ui, |ui| {
-                            for device in output_devices {
-                                let is_selected =
-                                    self.selected_output_device_id.as_ref() == Some(device.id());
-                                if ui
-                                    .selectable_label(is_selected, output_device_label(&device))
-                                    .clicked()
-                                {
-                                    self.selected_output_device_id = Some(device.id().clone());
-                                    self.save_settings_after_user_change();
-                                }
-                            }
-                        });
-                });
-
-                let refresh_button = egui::Button::new(RichText::new("刷新").color(ios_blue()))
-                    .fill(ios_control_fill())
+                for target in OutputTargetSelection::ALL {
+                    let selected = self.output_target == target;
+                    let button = egui::Button::new(
+                        RichText::new(output_target_label(target))
+                            .size(14.0)
+                            .color(if selected { Color32::WHITE } else { ios_text() }),
+                    )
+                    .fill(if selected {
+                        ios_blue()
+                    } else {
+                        ios_control_fill()
+                    })
                     .stroke(Stroke::NONE)
-                    .corner_radius(12)
-                    .min_size(Vec2::new(72.0, 30.0));
-                if ui.add_enabled(!is_running, refresh_button).clicked() {
-                    self.refresh_devices();
+                    .corner_radius(18)
+                    .min_size(Vec2::new(156.0, 34.0));
+
+                    if ui.add_enabled(!is_running, button).clicked() {
+                        self.output_target = target;
+                        self.save_settings_after_user_change();
+                    }
                 }
             });
+
+            ui.add_space(10.0);
+
+            if self.output_target == OutputTargetSelection::ClearLineVirtualMicrophone {
+                let virtual_microphone_hint =
+                    "处理后的声音会写入 ClearLine Virtual Microphone，请在语音软件中选择这个录音设备。";
+                ui.label(
+                    RichText::new(virtual_microphone_hint)
+                        .size(13.0)
+                        .color(ios_secondary_text()),
+                );
+            } else {
+                ui.horizontal(|ui| {
+                    let output_devices = self.output_devices.clone();
+                    ui.add_enabled_ui(!is_running, |ui| {
+                        egui::ComboBox::from_id_salt("output-device-selector")
+                            .width(ui.available_width() - 92.0)
+                            .selected_text(self.selected_output_device_label())
+                            .show_ui(ui, |ui| {
+                                for device in output_devices {
+                                    let is_selected =
+                                        self.selected_output_device_id.as_ref() == Some(device.id());
+                                    if ui
+                                        .selectable_label(is_selected, output_device_label(&device))
+                                        .clicked()
+                                    {
+                                        self.selected_output_device_id = Some(device.id().clone());
+                                        self.save_settings_after_user_change();
+                                    }
+                                }
+                            });
+                    });
+
+                    let refresh_button = egui::Button::new(RichText::new("刷新").color(ios_blue()))
+                        .fill(ios_control_fill())
+                        .stroke(Stroke::NONE)
+                        .corner_radius(12)
+                        .min_size(Vec2::new(72.0, 30.0));
+                    if ui.add_enabled(!is_running, refresh_button).clicked() {
+                        self.refresh_devices();
+                    }
+                });
+            }
 
             if is_running {
                 ui.add_space(6.0);
@@ -712,10 +793,12 @@ impl ClearLineApp {
                 );
             }
 
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(10.0);
-            self.default_recording_device_prompt(ui);
+            if self.output_target == OutputTargetSelection::ClearLineVirtualMicrophone {
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(10.0);
+                self.default_recording_device_prompt(ui);
+            }
         });
     }
 
@@ -1169,12 +1252,32 @@ fn top_control_label(is_running: bool, can_start: bool) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn can_start_pipeline(
     state: &PipelineState,
     has_input_device: bool,
     has_output_device: bool,
 ) -> bool {
-    !state.is_running() && has_input_device && has_output_device
+    can_start_pipeline_for_target(
+        state,
+        has_input_device,
+        OutputTargetSelection::AudioDevice,
+        has_output_device,
+    )
+}
+
+fn can_start_pipeline_for_target(
+    state: &PipelineState,
+    has_input_device: bool,
+    output_target: OutputTargetSelection,
+    has_output_device: bool,
+) -> bool {
+    let output_ready = match output_target {
+        OutputTargetSelection::ClearLineVirtualMicrophone => true,
+        OutputTargetSelection::AudioDevice => has_output_device,
+    };
+
+    !state.is_running() && has_input_device && output_ready
 }
 
 fn buffer_fill_text(metrics: PipelineMetrics) -> String {
@@ -1601,12 +1704,26 @@ fn output_device_label(device: &AudioOutputDevice) -> String {
     }
 }
 
+fn output_target_label(target: OutputTargetSelection) -> &'static str {
+    match target {
+        OutputTargetSelection::ClearLineVirtualMicrophone => "ClearLine 虚拟麦克风",
+        OutputTargetSelection::AudioDevice => "播放设备 / 虚拟音频线",
+    }
+}
+
+fn selected_output_target_label(target: OutputTargetSelection, audio_device_label: &str) -> String {
+    match target {
+        OutputTargetSelection::ClearLineVirtualMicrophone => "ClearLine 虚拟麦克风".to_owned(),
+        OutputTargetSelection::AudioDevice => audio_device_label.to_owned(),
+    }
+}
+
 fn default_recording_device_title() -> &'static str {
     "Windows 默认录音设备"
 }
 
 fn default_recording_device_message() -> &'static str {
-    "如需让 Discord、微信、QQ、浏览器会议等应用使用降噪后的声音，请在 Windows 中把虚拟音频线的录音端设为默认录音设备。"
+    "如需让 Discord、微信、QQ、浏览器会议等应用使用降噪后的声音，请在 Windows 中把 ClearLine Virtual Microphone 设为默认录音设备。"
 }
 
 fn open_sound_settings_button_label() -> &'static str {
@@ -1899,7 +2016,7 @@ mod tests {
     fn default_recording_device_prompt_labels_are_chinese() {
         assert_eq!(default_recording_device_title(), "Windows 默认录音设备");
         assert!(default_recording_device_message().contains("默认录音设备"));
-        assert!(default_recording_device_message().contains("虚拟音频线"));
+        assert!(default_recording_device_message().contains("ClearLine Virtual Microphone"));
         assert_eq!(open_sound_settings_button_label(), "打开声音设置");
     }
 
@@ -1969,6 +2086,51 @@ mod tests {
     }
 
     #[test]
+    fn start_button_allows_virtual_microphone_without_playback_output() {
+        assert!(can_start_pipeline_for_target(
+            &PipelineState::Stopped,
+            true,
+            OutputTargetSelection::ClearLineVirtualMicrophone,
+            false
+        ));
+        assert!(!can_start_pipeline_for_target(
+            &PipelineState::Stopped,
+            false,
+            OutputTargetSelection::ClearLineVirtualMicrophone,
+            false
+        ));
+        assert!(!can_start_pipeline_for_target(
+            &PipelineState::Stopped,
+            true,
+            OutputTargetSelection::AudioDevice,
+            false
+        ));
+    }
+
+    #[test]
+    fn output_target_labels_are_chinese() {
+        assert_eq!(
+            output_target_label(OutputTargetSelection::ClearLineVirtualMicrophone),
+            "ClearLine 虚拟麦克风"
+        );
+        assert_eq!(
+            output_target_label(OutputTargetSelection::AudioDevice),
+            "播放设备 / 虚拟音频线"
+        );
+        assert_eq!(
+            selected_output_target_label(
+                OutputTargetSelection::ClearLineVirtualMicrophone,
+                "扬声器"
+            ),
+            "ClearLine 虚拟麦克风"
+        );
+        assert_eq!(
+            selected_output_target_label(OutputTargetSelection::AudioDevice, "扬声器"),
+            "扬声器"
+        );
+    }
+
+    #[test]
     fn buffer_health_labels_are_chinese() {
         assert_eq!(buffer_health_label(0, 0), "稳定");
         assert_eq!(buffer_health_label(1, 0), "曾发生欠载");
@@ -1986,6 +2148,7 @@ mod tests {
                 480,
                 true,
             ),
+            AudioOutputTarget::AudioDevice(DeviceId::new("out-1")),
         );
         let metrics = PipelineMetrics::new(960, 96_000, 0, 0);
 
@@ -2019,6 +2182,7 @@ mod tests {
                 true,
             )
             .with_strength(clearline_core::SuppressionStrength::Balanced),
+            AudioOutputTarget::AudioDevice(DeviceId::new("out-1")),
         );
 
         assert_eq!(
@@ -2045,6 +2209,7 @@ mod tests {
                 clearline_core::AudioFrameFormat::new(44_100, 1),
                 clearline_core::AudioFrameFormat::new(44_100, 2),
                 clearline_core::SuppressorRuntimeInfo::new(mode, "bypass-placeholder", 0, false),
+                AudioOutputTarget::AudioDevice(DeviceId::new("out-1")),
             );
             let label = noise_suppression_status_label(Some(&info));
 
@@ -2066,6 +2231,7 @@ mod tests {
                 441,
                 false,
             ),
+            AudioOutputTarget::AudioDevice(DeviceId::new("out-1")),
         );
 
         assert_eq!(
@@ -2086,6 +2252,7 @@ mod tests {
                 true,
             )
             .with_strength(clearline_core::SuppressionStrength::Strong),
+            AudioOutputTarget::AudioDevice(DeviceId::new("out-1")),
         );
 
         assert_eq!(
@@ -2237,6 +2404,7 @@ mod tests {
                 true,
             )
             .with_strength(clearline_core::SuppressionStrength::Balanced),
+            AudioOutputTarget::AudioDevice(DeviceId::new("out-1")),
         );
 
         assert_eq!(
@@ -2262,6 +2430,7 @@ mod tests {
                     .with_last_inference_time_ms(7)
                     .with_max_inference_time_ms(11),
             ),
+            AudioOutputTarget::AudioDevice(DeviceId::new("out-1")),
         );
 
         assert_eq!(
@@ -2294,6 +2463,7 @@ mod tests {
                     .with_last_inference_time_ms(35)
                     .with_max_inference_time_ms(42),
             ),
+            AudioOutputTarget::AudioDevice(DeviceId::new("out-1")),
         );
         assert_eq!(inference_health_label(Some(&slow_info)), "推理偏慢");
 
@@ -2311,6 +2481,7 @@ mod tests {
                     .with_inference_errors(1)
                     .with_degraded(true),
             ),
+            AudioOutputTarget::AudioDevice(DeviceId::new("out-1")),
         );
         assert_eq!(inference_health_label(Some(&degraded_info)), "已降级");
     }

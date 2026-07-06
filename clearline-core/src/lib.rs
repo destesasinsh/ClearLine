@@ -11,8 +11,8 @@ pub use device::{
 };
 pub use frame::{FrameChunker, FrameChunkerError};
 pub use pipeline::{
-    AudioPipeline, AudioPipelineConfig, LevelMeter, PipelineMetrics, PipelineRuntimeInfo,
-    PipelineState,
+    AudioOutputTarget, AudioPipeline, AudioPipelineConfig, LevelMeter, PipelineMetrics,
+    PipelineRuntimeInfo, PipelineState,
 };
 pub use preprocess::{WindNoiseConfig, WindNoiseReducer};
 pub use suppressor::{
