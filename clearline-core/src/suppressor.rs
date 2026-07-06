@@ -8,7 +8,14 @@ use crate::FrameChunker;
 use crate::{ClearLineError, ClearLineResult};
 
 #[cfg(feature = "deepfilternet")]
-use std::{fs, io};
+use std::{
+    fs, io,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{Receiver, SyncSender, TryRecvError, TrySendError},
+        Arc,
+    },
+};
 
 #[cfg(feature = "deepfilternet")]
 use flate2::{write::GzEncoder, Compression};
@@ -930,6 +937,237 @@ struct SendDfTract(df::tract::DfTract);
 unsafe impl Send for SendDfTract {}
 
 #[cfg(feature = "deepfilternet")]
+const DEEPFILTERNET_WORKER_QUEUE_CAPACITY: usize = 3;
+
+#[cfg(feature = "deepfilternet")]
+struct DeepFilterNetWorkerMetrics {
+    input_queue_capacity: usize,
+    output_queue_capacity: usize,
+    pending_input_frames: AtomicUsize,
+    pending_output_frames: AtomicUsize,
+    dropped_input_frames: AtomicU64,
+    dropped_output_frames: AtomicU64,
+    late_output_frames: AtomicU64,
+    inference_errors: AtomicU64,
+    last_inference_time_ms: AtomicU64,
+    max_inference_time_ms: AtomicU64,
+    degraded: AtomicBool,
+}
+
+#[cfg(feature = "deepfilternet")]
+impl DeepFilterNetWorkerMetrics {
+    fn new(input_queue_capacity: usize, output_queue_capacity: usize) -> Self {
+        Self {
+            input_queue_capacity,
+            output_queue_capacity,
+            pending_input_frames: AtomicUsize::new(0),
+            pending_output_frames: AtomicUsize::new(0),
+            dropped_input_frames: AtomicU64::new(0),
+            dropped_output_frames: AtomicU64::new(0),
+            late_output_frames: AtomicU64::new(0),
+            inference_errors: AtomicU64::new(0),
+            last_inference_time_ms: AtomicU64::new(0),
+            max_inference_time_ms: AtomicU64::new(0),
+            degraded: AtomicBool::new(false),
+        }
+    }
+
+    fn record_input_enqueued(&self) {
+        self.pending_input_frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_input_dequeued(&self) {
+        saturating_fetch_sub(&self.pending_input_frames, 1);
+    }
+
+    fn record_output_enqueued(&self) {
+        self.pending_output_frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_output_dequeued(&self) {
+        saturating_fetch_sub(&self.pending_output_frames, 1);
+    }
+
+    fn record_dropped_input(&self) {
+        self.dropped_input_frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_dropped_output(&self) {
+        self.dropped_output_frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_late_output(&self) {
+        self.late_output_frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_inference_error(&self) {
+        self.inference_errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_inference_time_ms(&self, millis: u32) {
+        let millis = u64::from(millis.max(1));
+        self.last_inference_time_ms.store(millis, Ordering::Relaxed);
+        let mut current = self.max_inference_time_ms.load(Ordering::Relaxed);
+        while millis > current {
+            match self.max_inference_time_ms.compare_exchange(
+                current,
+                millis,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
+    fn mark_degraded(&self) {
+        self.degraded.store(true, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> SuppressorWorkerDiagnostics {
+        let last = nonzero_u64_to_u32(self.last_inference_time_ms.load(Ordering::Relaxed));
+        let max = nonzero_u64_to_u32(self.max_inference_time_ms.load(Ordering::Relaxed));
+        let mut diagnostics = SuppressorWorkerDiagnostics::new(
+            self.input_queue_capacity,
+            self.pending_input_frames.load(Ordering::Relaxed),
+            self.output_queue_capacity,
+            self.pending_output_frames.load(Ordering::Relaxed),
+        )
+        .with_dropped_input_frames(self.dropped_input_frames.load(Ordering::Relaxed))
+        .with_dropped_output_frames(self.dropped_output_frames.load(Ordering::Relaxed))
+        .with_late_output_frames(self.late_output_frames.load(Ordering::Relaxed))
+        .with_inference_errors(self.inference_errors.load(Ordering::Relaxed))
+        .with_degraded(self.degraded.load(Ordering::Relaxed));
+
+        if let Some(last) = last {
+            diagnostics = diagnostics.with_last_inference_time_ms(last);
+        }
+        if let Some(max) = max {
+            diagnostics = diagnostics.with_max_inference_time_ms(max);
+        }
+        diagnostics
+    }
+}
+
+#[cfg(feature = "deepfilternet")]
+fn saturating_fetch_sub(value: &AtomicUsize, amount: usize) {
+    let mut current = value.load(Ordering::Relaxed);
+    loop {
+        let next = current.saturating_sub(amount);
+        match value.compare_exchange(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+#[cfg(feature = "deepfilternet")]
+fn nonzero_u64_to_u32(value: u64) -> Option<u32> {
+    if value == 0 {
+        None
+    } else {
+        Some(value.min(u64::from(u32::MAX)) as u32)
+    }
+}
+
+#[cfg(feature = "deepfilternet")]
+struct DeepFilterNetRealtimeBridge {
+    input_sender: SyncSender<Vec<f32>>,
+    output_receiver: Receiver<Vec<f32>>,
+    metrics: Arc<DeepFilterNetWorkerMetrics>,
+    frame_size_samples: usize,
+    last_output: Vec<f32>,
+    has_last_output: bool,
+}
+
+#[cfg(feature = "deepfilternet")]
+impl DeepFilterNetRealtimeBridge {
+    fn new(
+        input_sender: SyncSender<Vec<f32>>,
+        output_receiver: Receiver<Vec<f32>>,
+        metrics: Arc<DeepFilterNetWorkerMetrics>,
+        frame_size_samples: usize,
+    ) -> Self {
+        Self {
+            input_sender,
+            output_receiver,
+            metrics,
+            frame_size_samples,
+            last_output: vec![0.0; frame_size_samples],
+            has_last_output: false,
+        }
+    }
+
+    fn process_frame(&mut self, input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
+        if input.len() != self.frame_size_samples || output.len() != self.frame_size_samples {
+            return Err(ClearLineError::BufferSizeMismatch {
+                input: input.len(),
+                output: output.len(),
+            });
+        }
+
+        let newest_output = self.drain_processed_outputs();
+        match self.input_sender.try_send(input.to_vec()) {
+            Ok(()) => self.metrics.record_input_enqueued(),
+            Err(TrySendError::Full(_)) => self.metrics.record_dropped_input(),
+            Err(TrySendError::Disconnected(_)) => {
+                self.metrics.record_dropped_input();
+                self.metrics.mark_degraded();
+            }
+        }
+
+        if let Some(samples) = newest_output {
+            output.copy_from_slice(&samples);
+            self.last_output.copy_from_slice(&samples);
+            self.has_last_output = true;
+            return Ok(());
+        }
+
+        self.metrics.record_late_output();
+        if self.has_last_output {
+            output.copy_from_slice(&self.last_output);
+        } else {
+            output.copy_from_slice(input);
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.drain_processed_outputs();
+        self.last_output.fill(0.0);
+        self.has_last_output = false;
+    }
+
+    fn diagnostics(&self) -> SuppressorWorkerDiagnostics {
+        self.metrics.snapshot()
+    }
+
+    fn drain_processed_outputs(&mut self) -> Option<Vec<f32>> {
+        let mut newest = None;
+        loop {
+            match self.output_receiver.try_recv() {
+                Ok(samples) => {
+                    self.metrics.record_output_dequeued();
+                    if samples.len() == self.frame_size_samples {
+                        newest = Some(samples);
+                    } else {
+                        self.metrics.record_dropped_output();
+                        self.metrics.mark_degraded();
+                    }
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.metrics.mark_degraded();
+                    break;
+                }
+            }
+        }
+        newest
+    }
+}
+
+#[cfg(feature = "deepfilternet")]
 fn deepfilternet_load_params(params_file: PathBuf) -> ClearLineResult<df::tract::DfParams> {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         df::tract::DfParams::new(params_file)
@@ -1321,6 +1559,68 @@ mod tests {
         let info = SuppressorRuntimeInfo::new(SuppressorMode::LowLatency, "backend", 480, true);
 
         assert_eq!(info.worker_diagnostics(), None);
+    }
+
+    #[cfg(feature = "deepfilternet")]
+    #[test]
+    fn deepfilternet_bridge_falls_back_without_processed_output() {
+        let (input_sender, _input_receiver) = std::sync::mpsc::sync_channel(1);
+        let (_output_sender, output_receiver) = std::sync::mpsc::sync_channel(1);
+        let metrics = std::sync::Arc::new(DeepFilterNetWorkerMetrics::new(1, 1));
+        let mut bridge =
+            DeepFilterNetRealtimeBridge::new(input_sender, output_receiver, metrics, 4);
+        let input = [0.1, -0.2, 0.3, -0.4];
+        let mut output = [0.0; 4];
+
+        bridge.process_frame(&input, &mut output).unwrap();
+
+        assert_eq!(output, input);
+        let diagnostics = bridge.diagnostics();
+        assert_eq!(diagnostics.pending_input_frames(), 1);
+        assert_eq!(diagnostics.late_output_frames(), 1);
+        assert_eq!(diagnostics.dropped_input_frames(), 0);
+    }
+
+    #[cfg(feature = "deepfilternet")]
+    #[test]
+    fn deepfilternet_bridge_drops_input_when_queue_is_full() {
+        let (input_sender, _input_receiver) = std::sync::mpsc::sync_channel(1);
+        let (_output_sender, output_receiver) = std::sync::mpsc::sync_channel(1);
+        let metrics = std::sync::Arc::new(DeepFilterNetWorkerMetrics::new(1, 1));
+        let mut bridge =
+            DeepFilterNetRealtimeBridge::new(input_sender, output_receiver, metrics, 2);
+        let input = [0.25, -0.25];
+        let mut output = [0.0; 2];
+
+        bridge.process_frame(&input, &mut output).unwrap();
+        bridge.process_frame(&input, &mut output).unwrap();
+
+        let diagnostics = bridge.diagnostics();
+        assert_eq!(diagnostics.pending_input_frames(), 1);
+        assert_eq!(diagnostics.dropped_input_frames(), 1);
+        assert_eq!(diagnostics.late_output_frames(), 2);
+    }
+
+    #[cfg(feature = "deepfilternet")]
+    #[test]
+    fn deepfilternet_bridge_uses_latest_processed_output() {
+        let (input_sender, _input_receiver) = std::sync::mpsc::sync_channel(1);
+        let (output_sender, output_receiver) = std::sync::mpsc::sync_channel(2);
+        let metrics = std::sync::Arc::new(DeepFilterNetWorkerMetrics::new(1, 2));
+        let mut bridge =
+            DeepFilterNetRealtimeBridge::new(input_sender, output_receiver, metrics.clone(), 2);
+        let input = [0.1, 0.2];
+        let mut output = [0.0; 2];
+
+        output_sender.try_send(vec![0.7, -0.7]).unwrap();
+        metrics.record_output_enqueued();
+
+        bridge.process_frame(&input, &mut output).unwrap();
+
+        assert_eq!(output, [0.7, -0.7]);
+        let diagnostics = bridge.diagnostics();
+        assert_eq!(diagnostics.pending_output_frames(), 0);
+        assert_eq!(diagnostics.late_output_frames(), 0);
     }
 
     #[test]
