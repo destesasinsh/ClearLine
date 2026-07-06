@@ -109,6 +109,21 @@ if (-not $buildScript.Contains("/pageHashes")) {
     Write-Host "build-driver.ps1 must generate catalogs with /pageHashes"
     exit 1
 }
+if (-not $buildScript.Contains('[string]$Configuration = "Release"')) {
+    Write-Host "build-driver.ps1 must default to Release so installable test packages do not include Debug breakpoint behavior"
+    exit 1
+}
+
+$sysvadCommonPath = Join-Path $Root "clearline-driver\third_party\windows-driver-samples\audio\sysvad\common.cpp"
+$sysvadCommon = Get-Content -LiteralPath $sysvadCommonPath -Raw
+if ($sysvadCommon.Contains('DPF(D_ERROR, ("CAdapterCommon::UpdatePowerRelations: No PDOs in power relations"))')) {
+    Write-Host "SYSVAD UpdatePowerRelations must not log the no-PDO branch as D_ERROR; Debug builds convert it into a breakpoint"
+    exit 1
+}
+if (-not $sysvadCommon.Contains('DPF(D_TERSE, ("CAdapterCommon::UpdatePowerRelations: No PDOs in power relations"))')) {
+    Write-Host "SYSVAD UpdatePowerRelations should keep a non-error log for the no-PDO branch"
+    exit 1
+}
 
 $verifyScriptPath = Join-Path $Root "clearline-driver\scripts\verify-driver-package.ps1"
 $verifyScript = Get-Content -LiteralPath $verifyScriptPath -Raw

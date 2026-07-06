@@ -1,6 +1,6 @@
 param(
     [ValidateSet("Debug", "Release")]
-    [string]$Configuration = "Debug",
+    [string]$Configuration = "Release",
     [ValidateSet("x64", "Win32", "ARM64")]
     [string]$Platform = "x64",
     [switch]$SkipEnvironmentCheck,

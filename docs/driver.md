@@ -71,8 +71,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\v
 ## 构建驱动包
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\build-driver.ps1 -Configuration Debug -Platform x64
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\build-driver.ps1 -Platform x64
 ```
+
+`build-driver.ps1` 默认构建 `Release`。如果需要内核调试，才手动传入 `-Configuration Debug`。不要把 Debug 驱动包安装到日常测试机上，因为 SYSVAD 的调试日志路径可能包含 `int 3` 断点；没有连接内核调试器时会直接变成蓝屏。
 
 输出目录：
 
@@ -162,6 +164,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\i
 2. 使用 SetupAPI 创建 `Root\ClearLineVirtualAudio` root-enumerated 设备。
 3. 调用 `UpdateDriverForPlugAndPlayDevices` 绑定驱动。
 4. 扫描设备并输出 ClearLine 设备状态。
+
+如果安装过程中出现 `0x0000001e` 蓝屏，并且 minidump 指向 `tabletaudiosample.sys` / `STATUS_BREAKPOINT`，先不要继续重复安装。当前已把 `CAdapterCommon::UpdatePowerRelations` 中“无 power relations PDO”的非错误分支从 `D_ERROR` 降级为 `D_TERSE`，并把默认构建改为 Release；重新构建、签名、验证包后再测试安装。
 
 ## 检查设备
 

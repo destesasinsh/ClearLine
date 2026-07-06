@@ -2384,7 +2384,7 @@ CAdapterCommon::UpdatePowerRelations(_In_ PIRP Irp)
 
     if (0 == qprPdosCount)
     {
-        DPF(D_ERROR, ("CAdapterCommon::UpdatePowerRelations: No PDOs in power relations"));
+        DPF(D_TERSE, ("CAdapterCommon::UpdatePowerRelations: No PDOs in power relations"));
         // Not an error. Just nothing to do.
         newRelations = (PDEVICE_RELATIONS)(Irp->IoStatus.Information);
         goto Exit;
