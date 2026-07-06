@@ -1622,6 +1622,45 @@ pub fn create_suppressor_with_deepfilternet_bundle(
     }
 }
 
+pub fn try_create_suppressor_with_deepfilternet_bundle(
+    mode: SuppressorMode,
+    format: AudioFrameFormat,
+    strength: SuppressionStrength,
+    deepfilternet_model_bundle: Option<DeepFilterNetModelBundle>,
+) -> ClearLineResult<Box<dyn NoiseSuppressor>> {
+    match mode {
+        SuppressorMode::Bypass => Ok(Box::new(BypassSuppressor::new(format))),
+        SuppressorMode::LowLatency => Ok(Box::new(LowLatencySuppressor::new_with_strength(
+            format, strength,
+        ))),
+        SuppressorMode::HighQuality => {
+            #[cfg(feature = "deepfilternet")]
+            {
+                let Some(model_bundle) = deepfilternet_model_bundle else {
+                    return Err(ClearLineError::ModelLoad(
+                        "DeepFilterNet model bundle is required for high quality mode".to_owned(),
+                    ));
+                };
+
+                HighQualitySuppressor::try_new_with_deepfilternet_bundle(
+                    format,
+                    strength,
+                    model_bundle,
+                )
+                .map(|suppressor| Box::new(suppressor) as Box<dyn NoiseSuppressor>)
+            }
+
+            #[cfg(not(feature = "deepfilternet"))]
+            {
+                let _ = deepfilternet_model_bundle;
+                Err(ClearLineError::ModelLoad(
+                    "ClearLine was built without DeepFilterNet support".to_owned(),
+                ))
+            }
+        }
+    }
+}
+
 fn copy_samples(input: &[f32], output: &mut [f32]) -> ClearLineResult<()> {
     if input.len() != output.len() {
         return Err(ClearLineError::BufferSizeMismatch {
@@ -1935,6 +1974,22 @@ mod tests {
         assert_eq!(info.mode(), SuppressorMode::LowLatency);
         assert_eq!(info.backend_name(), expected_low_latency_backend_name());
         assert_eq!(info.strength(), Some(SuppressionStrength::Balanced));
+    }
+
+    #[cfg(feature = "deepfilternet")]
+    #[test]
+    fn strict_deepfilternet_creation_requires_model_bundle() {
+        let error = match try_create_suppressor_with_deepfilternet_bundle(
+            SuppressorMode::HighQuality,
+            AudioFrameFormat::new(48_000, 1),
+            SuppressionStrength::Balanced,
+            None,
+        ) {
+            Ok(_) => panic!("invalid DeepFilterNet bundle should not fall back to RNNoise"),
+            Err(error) => error,
+        };
+
+        assert!(matches!(error, ClearLineError::ModelLoad(_)));
     }
 
     #[test]

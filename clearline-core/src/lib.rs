@@ -27,10 +27,10 @@ pub use preprocess::{WindNoiseConfig, WindNoiseReducer};
 pub use reference::{LoopbackReferenceCapture, SharedReferenceFrameBuffer};
 pub use reference::{ReferenceCaptureStats, ReferenceFrameBuffer};
 pub use suppressor::{
-    create_suppressor, create_suppressor_with_deepfilternet_bundle, AudioFrameFormat,
-    BypassSuppressor, DeepFilterNetModelBundle, HighQualitySuppressor, LowLatencySuppressor,
-    NoiseSuppressor, SuppressionStrength, SuppressorMode, SuppressorRuntimeInfo,
-    SuppressorWorkerDiagnostics,
+    create_suppressor, create_suppressor_with_deepfilternet_bundle,
+    try_create_suppressor_with_deepfilternet_bundle, AudioFrameFormat, BypassSuppressor,
+    DeepFilterNetModelBundle, HighQualitySuppressor, LowLatencySuppressor, NoiseSuppressor,
+    SuppressionStrength, SuppressorMode, SuppressorRuntimeInfo, SuppressorWorkerDiagnostics,
 };
 pub use virtual_mic::{ClearLineBufferStatus, ClearLinePingResponse, VirtualMicControl};
 

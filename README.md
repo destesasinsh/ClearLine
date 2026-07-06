@@ -16,18 +16,18 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 - 直通阶段会让输出 stream 使用输入采样率，并在写入缓冲前做基础声道转换，避免输入/输出默认格式不一致导致电子音。
 - 输出端启动时会等待约 20ms 预缓冲，避免启动瞬间误报欠载。
 - 音频回调会复用临时缓冲，减少实时路径中的堆分配和延迟抖动。
-- `FrameChunker` 可以把连续音频样本切成固定大小帧，并保留不足一帧的尾部样本，为 RNNoise / DeepFilterNet 接入做准备。
+- `FrameChunker` 可以把连续音频样本切成固定大小帧，并保留不足一帧的尾部样本，为 DeepFilterNet 等固定帧后端接入做准备。
 - `LowLatencySuppressor` 已走固定帧处理路径：当前按约 10ms 帧切片，首帧凑满前输出短暂静音。
-- `rnnoise` feature 下已初步接入 `nnnoiseless`，在 `48kHz` 输入下启用真实低延迟降噪；多声道输入会先 downmix 到 mono 送入 RNNoise，再 upmix 回原声道数。`柔和 / 标准 / 强力` 三档强度已同步作用于 RNNoise：柔和会混入少量原始人声降低电子感，标准保持当前模型输出，强力会对低 VAD 非语音帧做额外轻度压制。非 48kHz 格式暂时自动使用无降噪安全回退，避免错误格式导致失真。
+- `rnnoise` / `LowLatencySuppressor` 仍保留在 `clearline-core` 作为 legacy/dev feature，方便后续对比测试；默认 `clearline-app` 不再启用 RNNoise，也不再把它作为用户可选或回退路径。
 - 高质量降噪的用户路径以 DeepFilterNet 模型为准：应用会自动探测随安装包放在 `models/deepfilternet` 的 `enc.onnx`、`erb_dec.onnx`、`df_dec.onnx` 和 `config.ini`；当用户选择“高质量降噪”且打包模型有效时，启动后会选择 `deepfilternet-tract-worker` 后端。
-- 当高质量模式的打包模型缺失、不完整或加载失败时，ClearLine 会回退到低延迟 RNNoise；RNNoise 也不支持当前格式时才使用安全回退。
-- 可选 `抗风噪增强` 前处理：高通滤波、低频冲击限幅和 soft limiter，用于强风噪、喷麦等场景。
+- 当 DeepFilterNet 打包模型缺失、不完整或加载失败时，ClearLine 会拒绝启动降噪并显示模型不可用，不再静默回退到 RNNoise。
+- 可选 `抗风噪增强` 前处理：高通滤波、低频冲击限幅和 soft limiter。
 - 显示实时输入电平、实际处理后端、降噪强度、抗风噪状态、DeepFilterNet 打包模型状态、输入/输出格式、固定帧大小、缓冲水位、估算缓冲延迟、算法帧延迟、欠载样本和溢出丢弃样本。
 - 顶部常驻开启/关闭开关，主界面只保留“设备 / 状态”两个 tab；默认进入设备页。
-- 用户可选降噪模式只保留“低延迟降噪 / 高质量降噪”，默认使用低延迟降噪；无降噪直通仅作为内部测试和格式不兼容时的安全回退，不再作为 UI 模式入口。
-- 状态页会显示回音消除后端、系统播放参考音频电平、参考缓冲量、参考缺帧和丢弃计数，用于确认 AEC 参考链路是否真正接入。
+- 用户路径收敛为“高质量降噪”：默认使用 DeepFilterNet + 回音消除；无降噪直通和低延迟 RNNoise 仅作为 core 内部/开发测试路径，不再作为 UI 模式入口。
+- 状态页会显示回音消除后端、系统播放参考音频电平、参考缓冲量、参考缺帧和丢弃计数。
 - UI 会显示版本号、debug/release 构建类型和 Git commit，方便区分测试 exe。
-- 本地设置会保存到 `%APPDATA%\ClearLine\settings.json`：输入设备、降噪模式、强度和抗风噪开关会在下次启动时恢复。
+- 本地设置会保存到 `%APPDATA%\ClearLine\settings.json`：输入设备、强度、抗风噪和回音消除开关会在下次启动时恢复；旧版低延迟模式设置会自动迁移到高质量模式。
 - 设备页提供“打开声音设置”按钮，方便用户把 ClearLine Virtual Microphone 手动设为 Windows 默认录音设备；当前不自动修改系统默认设备。
 - 非 Windows 主机只保证开发期可编译；设备枚举返回空列表。
 
@@ -115,7 +115,7 @@ cargo check
 cargo test -p clearline-core
 ```
 
-运行带 RNNoise 后端的 core 测试：
+运行 legacy RNNoise core 对比测试（默认 App 不启用）：
 
 ```bash
 cargo test -p clearline-core --features rnnoise
@@ -179,10 +179,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-authenticode
 - `WindNoiseReducer`：可选抗风噪前处理，高通滤波后再做冲击限幅和 soft limiter。
 - `NoiseSuppressor`：降噪器 trait。
 - `BypassSuppressor`：无降噪直通，仅用于内部测试管线和安全回退，不作为用户可选模式。
-- `LowLatencySuppressor`：低延迟模式，已通过 `FrameChunker` 进入固定帧处理路径；`rnnoise` feature 下会在 48kHz 输入启用 `nnnoiseless` 后端，多声道会内部 downmix/upmix，并支持 `柔和 / 标准 / 强力` 三档强度，否则使用无降噪安全回退。
+- `LowLatencySuppressor`：legacy/dev 低延迟路径，已通过 `FrameChunker` 进入固定帧处理路径；`rnnoise` feature 下会在 48kHz 输入启用 `nnnoiseless` 后端，多声道会内部 downmix/upmix，并支持 `柔和 / 标准 / 强力` 三档强度。默认 App 不启用该路径。
 - `DeepFilterNetModelBundle`：解析 DeepFilterNet ONNX 模型资源目录，要求包含 `enc.onnx`、`erb_dec.onnx`、`df_dec.onnx` 和 `config.ini`。
 - `HighQualitySuppressor`：高质量模式的用户路径以 DeepFilterNet 模型为准；有效模型包会构造 `deepfilternet-tract-worker` 后端，在后台推理线程中调用 ONNX 模型。
-- DeepFilterNet 打包模型校验：应用自动探测 exe 旁边的 `models/deepfilternet`，不在设备页暴露手动模型目录。模型不可用时，正式管线会回退到 `LowLatencySuppressor` / RNNoise。
+- DeepFilterNet 打包模型校验：应用自动探测 exe 旁边的 `models/deepfilternet`，不在设备页暴露手动模型目录。模型不可用时，正式管线会拒绝启动并提示模型问题，不再回退到 RNNoise。
 - `SuppressorRuntimeInfo`：描述当前降噪器后端名称、固定帧大小和是否为真实降噪后端。
 - `PipelineRuntimeInfo`：描述运行中的输入格式、输出格式和降噪器运行时信息。
 - `PipelineState`：`Stopped` / `Starting` / `Running` / `Error`。

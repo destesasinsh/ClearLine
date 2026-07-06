@@ -3,7 +3,7 @@ use std::{fs, io, path::PathBuf};
 use directories::BaseDirs;
 use serde::{Deserialize, Serialize};
 
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 2;
 pub const MODE_LOW_LATENCY: &str = "low_latency";
 pub const MODE_HIGH_QUALITY: &str = "high_quality";
 pub const STRENGTH_GENTLE: &str = "gentle";
@@ -33,7 +33,7 @@ pub struct PersistedSettings {
     pub suppression_strength: String,
     #[serde(default)]
     pub wind_noise_reduction_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_echo_cancellation_enabled")]
     pub echo_cancellation_enabled: bool,
     #[serde(default)]
     pub deepfilter_model_dir: String,
@@ -48,10 +48,10 @@ impl Default for PersistedSettings {
             output_device_id: None,
             output_device_name: None,
             output_target: OUTPUT_TARGET_VIRTUAL_MIC.to_owned(),
-            suppressor_mode: MODE_LOW_LATENCY.to_owned(),
+            suppressor_mode: MODE_HIGH_QUALITY.to_owned(),
             suppression_strength: STRENGTH_BALANCED.to_owned(),
             wind_noise_reduction_enabled: false,
-            echo_cancellation_enabled: false,
+            echo_cancellation_enabled: true,
             deepfilter_model_dir: String::new(),
         }
     }
@@ -62,7 +62,7 @@ fn default_version() -> u32 {
 }
 
 fn default_suppressor_mode() -> String {
-    MODE_LOW_LATENCY.to_owned()
+    MODE_HIGH_QUALITY.to_owned()
 }
 
 fn default_suppression_strength() -> String {
@@ -73,10 +73,14 @@ fn default_output_target() -> String {
     OUTPUT_TARGET_VIRTUAL_MIC.to_owned()
 }
 
+fn default_echo_cancellation_enabled() -> bool {
+    true
+}
+
 pub fn suppressor_mode_to_setting(mode: clearline_core::SuppressorMode) -> &'static str {
     match mode {
-        clearline_core::SuppressorMode::Bypass => MODE_LOW_LATENCY,
-        clearline_core::SuppressorMode::LowLatency => MODE_LOW_LATENCY,
+        clearline_core::SuppressorMode::Bypass => MODE_HIGH_QUALITY,
+        clearline_core::SuppressorMode::LowLatency => MODE_HIGH_QUALITY,
         clearline_core::SuppressorMode::HighQuality => MODE_HIGH_QUALITY,
     }
 }
@@ -84,8 +88,8 @@ pub fn suppressor_mode_to_setting(mode: clearline_core::SuppressorMode) -> &'sta
 pub fn suppressor_mode_from_setting(value: &str) -> clearline_core::SuppressorMode {
     match value {
         MODE_HIGH_QUALITY => clearline_core::SuppressorMode::HighQuality,
-        MODE_LOW_LATENCY => clearline_core::SuppressorMode::LowLatency,
-        _ => clearline_core::SuppressorMode::LowLatency,
+        MODE_LOW_LATENCY => clearline_core::SuppressorMode::HighQuality,
+        _ => clearline_core::SuppressorMode::HighQuality,
     }
 }
 
@@ -189,13 +193,38 @@ mod tests {
     fn persisted_settings_defaults_are_safe() {
         let settings = PersistedSettings::default();
 
-        assert_eq!(settings.version, 1);
+        assert_eq!(settings.version, 2);
         assert_eq!(settings.output_target, OUTPUT_TARGET_VIRTUAL_MIC);
-        assert_eq!(settings.suppressor_mode, "low_latency");
+        assert_eq!(settings.suppressor_mode, "high_quality");
         assert_eq!(settings.suppression_strength, "balanced");
         assert!(!settings.wind_noise_reduction_enabled);
-        assert!(!settings.echo_cancellation_enabled);
+        assert!(settings.echo_cancellation_enabled);
         assert!(settings.deepfilter_model_dir.is_empty());
+    }
+
+    #[test]
+    fn settings_defaults_to_high_quality_and_aec() {
+        let settings = PersistedSettings::default();
+
+        assert_eq!(settings.suppressor_mode, MODE_HIGH_QUALITY);
+        assert!(settings.echo_cancellation_enabled);
+        assert_eq!(default_suppressor_mode(), MODE_HIGH_QUALITY);
+        assert_eq!(
+            suppressor_mode_from_setting(MODE_LOW_LATENCY),
+            clearline_core::SuppressorMode::HighQuality
+        );
+        assert_eq!(
+            suppressor_mode_from_setting("unknown"),
+            clearline_core::SuppressorMode::HighQuality
+        );
+    }
+
+    #[test]
+    fn missing_settings_fields_default_to_high_quality_and_aec() {
+        let settings: PersistedSettings = serde_json::from_str("{}").unwrap();
+
+        assert_eq!(settings.suppressor_mode, MODE_HIGH_QUALITY);
+        assert!(settings.echo_cancellation_enabled);
     }
 
     #[test]
@@ -224,7 +253,7 @@ mod tests {
     fn settings_parse_modes_and_strengths_with_defaults() {
         assert_eq!(
             suppressor_mode_to_setting(clearline_core::SuppressorMode::LowLatency),
-            MODE_LOW_LATENCY
+            MODE_HIGH_QUALITY
         );
         assert_eq!(
             suppressor_mode_to_setting(clearline_core::SuppressorMode::HighQuality),
@@ -236,7 +265,7 @@ mod tests {
         );
         assert_eq!(
             suppressor_mode_from_setting("unknown"),
-            clearline_core::SuppressorMode::LowLatency
+            clearline_core::SuppressorMode::HighQuality
         );
 
         assert_eq!(

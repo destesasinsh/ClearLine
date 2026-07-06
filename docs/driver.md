@@ -1,6 +1,6 @@
 # ClearLine Virtual Audio Driver
 
-ClearLine 的自研虚拟音频设备从 Microsoft SYSVAD 开始做，不再把 VB-CABLE 作为长期方案。Rust 主程序继续负责真实麦克风采集、RNNoise / DeepFilterNet 降噪和实时调度；内核态驱动负责向 Windows 暴露 `ClearLine Virtual Microphone` 录音设备。
+ClearLine 的自研虚拟音频设备从 Microsoft SYSVAD 开始做，不再把 VB-CABLE 作为长期方案。Rust 主程序继续负责真实麦克风采集、DeepFilterNet 降噪、回音消除和实时调度；内核态驱动负责向 Windows 暴露 `ClearLine Virtual Microphone` 录音设备。RNNoise 仅保留为 core legacy/dev 对比路径，不作为默认 App 用户路径。
 
 ## 当前驱动基线
 

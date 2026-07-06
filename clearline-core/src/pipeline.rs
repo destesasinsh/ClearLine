@@ -23,7 +23,7 @@ use crate::reference::ReferenceFrameBuffer;
 #[cfg(windows)]
 use crate::reference::{LoopbackReferenceCapture, SharedReferenceFrameBuffer};
 #[cfg(windows)]
-use crate::suppressor::create_suppressor_with_deepfilternet_bundle;
+use crate::suppressor::try_create_suppressor_with_deepfilternet_bundle;
 #[cfg(any(windows, test))]
 use crate::suppressor::NoiseSuppressor;
 use crate::suppressor::{
@@ -916,12 +916,12 @@ impl AudioPipeline {
                     input_stream_format.sample_rate_hz,
                     input_stream_format.channels,
                 );
-                let suppressor = create_suppressor_with_deepfilternet_bundle(
+                let suppressor = try_create_suppressor_with_deepfilternet_bundle(
                     config.suppressor_mode(),
                     input_frame_format,
                     config.suppression_strength(),
                     config.deepfilternet_model_bundle().cloned(),
-                );
+                )?;
                 let echo_canceller =
                     create_echo_canceller(config.echo_cancellation_enabled(), input_frame_format)?;
                 let echo_cancellation = echo_canceller.runtime_info();
@@ -1163,12 +1163,12 @@ impl AudioPipeline {
                     input_stream_format.sample_rate_hz,
                     input_stream_format.channels,
                 );
-                let suppressor = create_suppressor_with_deepfilternet_bundle(
+                let suppressor = try_create_suppressor_with_deepfilternet_bundle(
                     config.suppressor_mode(),
                     input_frame_format,
                     config.suppression_strength(),
                     config.deepfilternet_model_bundle().cloned(),
-                );
+                )?;
                 let echo_canceller =
                     create_echo_canceller(config.echo_cancellation_enabled(), input_frame_format)?;
                 let echo_cancellation = echo_canceller.runtime_info();

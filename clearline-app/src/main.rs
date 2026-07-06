@@ -99,12 +99,12 @@ impl SuppressorModeSelection {
     }
 }
 
-fn user_selectable_suppressor_modes() -> [SuppressorMode; 2] {
-    [SuppressorMode::LowLatency, SuppressorMode::HighQuality]
+fn user_selectable_suppressor_modes() -> [SuppressorMode; 1] {
+    [SuppressorMode::HighQuality]
 }
 
 fn default_suppressor_mode() -> SuppressorMode {
-    SuppressorMode::LowLatency
+    SuppressorMode::HighQuality
 }
 
 fn resolve_input_device_from_settings(
@@ -215,7 +215,7 @@ impl ClearLineApp {
             suppressor_mode: SuppressorModeSelection(default_suppressor_mode()),
             suppression_strength: SuppressionStrength::default(),
             wind_noise_reduction_enabled: false,
-            echo_cancellation_enabled: false,
+            echo_cancellation_enabled: true,
             selected_tab: default_app_tab(),
             pipeline: AudioPipeline::new(),
             input_level: 0.0,
@@ -324,12 +324,18 @@ impl ClearLineApp {
             return;
         };
 
+        let is_legacy_settings = settings.version < settings::SETTINGS_VERSION;
+
         self.suppressor_mode =
             SuppressorModeSelection(suppressor_mode_from_setting(&settings.suppressor_mode));
         self.suppression_strength =
             suppression_strength_from_setting(&settings.suppression_strength);
         self.wind_noise_reduction_enabled = settings.wind_noise_reduction_enabled;
-        self.echo_cancellation_enabled = settings.echo_cancellation_enabled;
+        self.echo_cancellation_enabled = if is_legacy_settings {
+            true
+        } else {
+            settings.echo_cancellation_enabled
+        };
 
         self.selected_device_id = resolve_input_device_from_settings(
             settings.input_device_id.as_deref(),
@@ -412,32 +418,39 @@ impl ClearLineApp {
         let mode = self.suppressor_mode.value();
         let output_label = builtin_virtual_microphone_name();
         let model_status = packaged_deepfilter_model_status();
-        let model_warning = deepfilter_startup_warning(mode, &model_status);
         let mut config = AudioPipelineConfig::for_virtual_microphone(device_id, mode)
             .with_suppression_strength(self.suppression_strength)
             .with_wind_noise_reduction(self.wind_noise_reduction_enabled)
             .with_echo_cancellation(self.echo_cancellation_enabled);
         if mode == SuppressorMode::HighQuality {
-            if let Some(bundle) = deepfilter_model_bundle_for_pipeline() {
-                config = config.with_deepfilternet_model_bundle(bundle);
+            if model_status != DeepFilterModelUiStatus::Valid {
+                let message = deepfilter_startup_warning(mode, &model_status)
+                    .unwrap_or_else(|| "DeepFilterNet 模型不可用，无法启动高质量降噪".to_owned());
+                self.pipeline.fail(&message);
+                self.status_message = message;
+                return;
             }
+
+            let Some(bundle) = deepfilter_model_bundle_for_pipeline() else {
+                let message = "DeepFilterNet 模型不可用，无法启动高质量降噪".to_owned();
+                self.pipeline.fail(&message);
+                self.status_message = message;
+                return;
+            };
+            config = config.with_deepfilternet_model_bundle(bundle);
         }
         let uses_deepfilter_model = config.deepfilternet_model_bundle().is_some();
         let selected_mode_label = if uses_deepfilter_model {
             "高质量降噪（DeepFilterNet 模型）".to_owned()
         } else if mode == SuppressorMode::HighQuality {
-            "高质量降噪（RNNoise 回退）".to_owned()
+            "高质量降噪".to_owned()
         } else {
             mode_label(mode).to_owned()
         };
         match self.pipeline.start(config) {
             Ok(()) => {
                 self.input_level = self.pipeline.input_level();
-                let running_status = format!("正在使用{selected_mode_label}输出到 {output_label}");
-                self.status_message = match model_warning {
-                    Some(warning) => format!("{warning}；{running_status}"),
-                    None => running_status,
-                };
+                self.status_message = format!("正在使用{selected_mode_label}输出到 {output_label}");
             }
             Err(error) => {
                 self.input_level = 0.0;
@@ -1366,7 +1379,7 @@ fn packaged_deepfilter_model_status() -> DeepFilterModelUiStatus {
 fn packaged_deepfilter_model_status_label() -> String {
     match packaged_deepfilter_model_status() {
         DeepFilterModelUiStatus::NotConfigured => {
-            "未找到随程序打包的模型，将回退到 RNNoise".to_owned()
+            "未找到随程序打包的 DeepFilterNet 模型".to_owned()
         }
         status => deepfilter_model_status_label(status),
     }
@@ -1411,13 +1424,16 @@ fn deepfilter_startup_warning(
     }
 
     match status {
-        DeepFilterModelUiStatus::Valid | DeepFilterModelUiStatus::NotConfigured => None,
-        DeepFilterModelUiStatus::MissingAsset(filename) => Some(format!(
-            "随程序打包的高质量模型不完整，已回退到 RNNoise：缺少 {filename}"
-        )),
-        DeepFilterModelUiStatus::Invalid(message) => Some(format!(
-            "随程序打包的高质量模型不可用，已回退到 RNNoise：{message}"
-        )),
+        DeepFilterModelUiStatus::Valid => None,
+        DeepFilterModelUiStatus::NotConfigured => {
+            Some("DeepFilterNet 模型不可用：未找到随程序打包的模型".to_owned())
+        }
+        DeepFilterModelUiStatus::MissingAsset(filename) => {
+            Some(format!("DeepFilterNet 模型不可用：缺少 {filename}"))
+        }
+        DeepFilterModelUiStatus::Invalid(message) => {
+            Some(format!("DeepFilterNet 模型不可用：{message}"))
+        }
     }
 }
 
@@ -1718,13 +1734,21 @@ mod tests {
     fn user_selectable_modes_hide_bypass() {
         assert_eq!(
             user_selectable_suppressor_modes(),
-            [SuppressorMode::LowLatency, SuppressorMode::HighQuality]
+            [SuppressorMode::HighQuality]
         );
     }
 
     #[test]
-    fn default_suppressor_mode_is_low_latency() {
-        assert_eq!(default_suppressor_mode(), SuppressorMode::LowLatency);
+    fn user_selectable_modes_only_show_high_quality() {
+        assert_eq!(
+            user_selectable_suppressor_modes(),
+            [SuppressorMode::HighQuality]
+        );
+    }
+
+    #[test]
+    fn default_suppressor_mode_is_high_quality() {
+        assert_eq!(default_suppressor_mode(), SuppressorMode::HighQuality);
     }
 
     #[test]
@@ -1857,6 +1881,31 @@ mod tests {
         assert!(app.wind_noise_reduction_enabled);
         assert!(app.echo_cancellation_enabled);
         assert!(app.pending_settings.is_none());
+    }
+
+    #[test]
+    fn app_migrates_legacy_settings_to_high_quality_and_aec() {
+        let mut app = ClearLineApp::new_without_loading_settings_for_tests();
+        app.devices = vec![AudioInputDevice::new("mic-1", "Mic One", true)];
+        app.output_devices = vec![AudioOutputDevice::new("out-1", "Out One", true)];
+        app.pending_settings = Some(PersistedSettings {
+            version: settings::SETTINGS_VERSION - 1,
+            input_device_id: Some("mic-1".to_owned()),
+            input_device_name: Some("Mic One".to_owned()),
+            output_device_id: Some("out-1".to_owned()),
+            output_device_name: Some("Out One".to_owned()),
+            output_target: settings::OUTPUT_TARGET_VIRTUAL_MIC.to_owned(),
+            suppressor_mode: settings::MODE_LOW_LATENCY.to_owned(),
+            suppression_strength: settings::STRENGTH_BALANCED.to_owned(),
+            wind_noise_reduction_enabled: false,
+            echo_cancellation_enabled: false,
+            deepfilter_model_dir: String::new(),
+        });
+
+        app.apply_pending_settings_after_refresh();
+
+        assert_eq!(app.suppressor_mode.value(), SuppressorMode::HighQuality);
+        assert!(app.echo_cancellation_enabled);
     }
 
     #[test]
@@ -2360,7 +2409,7 @@ mod tests {
     }
 
     #[test]
-    fn deepfilter_startup_warning_reports_packaged_model_fallback() {
+    fn deepfilter_startup_warning_reports_packaged_model_unavailable() {
         assert_eq!(
             deepfilter_startup_warning(
                 SuppressorMode::LowLatency,
@@ -2380,7 +2429,7 @@ mod tests {
                 SuppressorMode::HighQuality,
                 &DeepFilterModelUiStatus::NotConfigured
             ),
-            None
+            Some("DeepFilterNet 模型不可用：未找到随程序打包的模型".to_owned())
         );
 
         let warning = deepfilter_startup_warning(
@@ -2389,9 +2438,26 @@ mod tests {
         )
         .expect("incomplete packaged model should produce a warning");
 
-        assert!(warning.contains("打包"));
-        assert!(warning.contains("回退到 RNNoise"));
+        assert!(warning.contains("DeepFilterNet"));
+        assert!(warning.contains("不可用"));
+        assert!(warning.contains("缺少 enc.onnx"));
+        assert!(!warning.contains("RNNoise"));
+        assert!(!warning.contains("回退"));
         assert!(!warning.contains("内置高质量"));
+    }
+
+    #[test]
+    fn deepfilter_startup_warning_reports_model_unavailable_without_rnnoise_fallback() {
+        let warning = deepfilter_startup_warning(
+            SuppressorMode::HighQuality,
+            &DeepFilterModelUiStatus::MissingAsset("enc.onnx".to_owned()),
+        )
+        .expect("incomplete packaged model should produce a warning");
+
+        assert!(warning.contains("DeepFilterNet"));
+        assert!(warning.contains("不可用"));
+        assert!(!warning.contains("RNNoise"));
+        assert!(!warning.contains("回退"));
     }
 
     #[test]
@@ -2595,6 +2661,16 @@ mod tests {
         assert!(
             manifest.contains("default = [\"deepfilternet\", \"aec\"]"),
             "默认 exe 应包含 AEC3 后端，避免开启回音消除后仍回退为未启用"
+        );
+    }
+
+    #[test]
+    fn app_default_features_do_not_enable_rnnoise_backend() {
+        let manifest = include_str!("../Cargo.toml");
+
+        assert!(
+            !manifest.contains("features = [\"rnnoise\"]"),
+            "默认 App 不应启用 RNNoise，避免用户路径回退到会产生杂音的低延迟后端"
         );
     }
 

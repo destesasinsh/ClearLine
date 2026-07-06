@@ -15,20 +15,16 @@ ClearLine 第一阶段坚持使用现有虚拟音频线 / 虚拟麦克风设备�
 
 当前仓库已完成阶段 1 的项目骨架、接口抽象、Windows 输入设备枚举、输入 stream 启动、输出 stream 启动、环形缓冲直通、启动预缓冲、基础声道转换、实时路径缓冲复用、固定帧切片器、可选抗风噪前处理、实时输入电平显示、处理链路诊断显示和缓冲状态显示。
 
-## 阶段 2：接入低延迟降噪
+## 阶段 2：低延迟路线归档
 
-目标：提供优先低延迟的实时语音降噪模式。
+目标：保留低延迟方案的技术积累，但不再作为当前用户路径。
 
-- 优先评估 RNNoise 或类似轻量方案。
-- 使用 `FrameChunker` 把连续音频流切成低延迟后端需要的固定大小帧。
-- 将低延迟实现放在 `LowLatencySuppressor` 后面。
-- 约束处理帧大小、采样率和通道数转换。
-- 记录处理延迟和 CPU 占用。
-- 保留 `BypassSuppressor` 作为回归测试和问题定位路径。
+- `LowLatencySuppressor` 和 `rnnoise` feature 保留在 `clearline-core` 中，作为 legacy/dev 对比测试入口。
+- 默认 `clearline-app` 不启用 RNNoise，不再显示“低延迟降噪”入口，也不再把 RNNoise 作为高质量模式回退。
+- 旧版设置中的 `low_latency` 会自动迁移到 `high_quality`。
+- `BypassSuppressor` 继续仅作为内部回归测试和问题定位路径。
 
-当前仓库已让 `LowLatencySuppressor` 进入固定帧处理路径：按约 10ms 的帧大小累积样本，凑满一帧后再处理并输出，首帧凑满前会输出短暂静音。`rnnoise` feature 下已初步接入 `nnnoiseless`，当输入采样率是 `48kHz` 时使用真实 RNNoise 派生后端；多声道输入会先 downmix 到 mono 送入 RNNoise，再 upmix 回原声道数。因此 `48kHz / 2ch` 会显示 960 samples 的外部帧大小，但仍应启用 RNNoise。非 48kHz 格式继续使用无降噪安全回退，避免再次出现错误格式导致的失真。UI 不再提供“直通测试”模式入口，默认进入低延迟降噪；状态页会显示实际后端、RNNoise 是否启用、输入/输出格式和固定帧大小。
-
-针对 RNNoise 难以处理的强风噪和喷麦场景，当前仓库已增加可选 `抗风噪增强` 前处理。该前处理在降噪器之前运行，先高通滤波，再做低频冲击限幅和 soft limiter。它默认关闭，用户可在设备页开启；开启后状态页会显示抗风噪状态。
+当前实测结论：DeepFilterNet + 回音消除效果更稳定，RNNoise 在部分设备/噪声场景下会引入杂音。因此用户可见路线收敛到 DeepFilterNet，低延迟路线暂不继续作为产品主线。`抗风噪增强` 前处理仍保留，可按需要在 DeepFilterNet 前启用。
 
 ## 阶段 3：接入高质量降噪
 
@@ -39,9 +35,9 @@ ClearLine 第一阶段坚持使用现有虚拟音频线 / 虚拟麦克风设备�
 - 明确模型加载、推理线程、缓冲策略和延迟预算。
 - UI 中保持同一个模式选择入口，不暴露复杂模型参数。
 
-当前仓库已把 `HighQualitySuppressor` 从早期占位切换为本地 `adaptive-quality-v1` 后端。该后端按约 20ms 固定帧工作，估计稳定噪声底并平滑输出增益，目标是先提供一个能实际降低稳定底噪、且不会引入大依赖或阻塞音频回调的高质量模式基础。UI 提供统一的 `柔和 / 标准 / 强力` 降噪强度；该强度同时作用于 RNNoise 低延迟后端和 `adaptive-quality-v1` 高质量后端。状态页会显示当前后端、当前强度，并把高质量模式标记为真实降噪后端。
+当前用户路径以 `DeepFilterNetModelBundle` + `deepfilternet-tract-worker` 为准。打包模型目录固定为 exe 旁边的 `models/deepfilternet`，要求包含 `enc.onnx`、`erb_dec.onnx`、`df_dec.onnx` 和 `config.ini`。设备页不再暴露手动模型目录；状态页显示打包模型是否可用、当前后端、推理延迟、队列水位、迟到帧和丢弃帧。
 
-当前已增加 `DeepFilterNetModelBundle` 和 `deepfilternet-tract-worker` feature-gated 后端入口，用于验证 DeepFilterNet ONNX 模型资源目录、配置传递、模型加载和真实推理调用。打包模型目录固定为 exe 旁边的 `models/deepfilternet`，要求包含 `enc.onnx`、`erb_dec.onnx`、`df_dec.onnx` 和 `config.ini`。设备页不再暴露手动模型目录；状态页只显示打包模型是否可用。当用户选择“高质量降噪”且打包模型有效时，启动后会选择 `deepfilternet-tract-worker` 后端，状态页会显示 DeepFilterNet 已启用。模型缺失、不完整或加载失败时会回退到 RNNoise。当前实现已从同步调用模型迁移到 `deepfilternet-tract-worker` 后台推理线程：音频路径只做非阻塞入队、处理结果读取和迟到帧保护，状态页显示推理延迟、队列水位、迟到帧和丢弃帧。下一步需要根据真实设备测试继续调队列容量、迟到帧补偿策略和模型资源发布方式。
+当打包模型有效时，启动后会选择 `deepfilternet-tract-worker` 后端。模型缺失、不完整或加载失败时，正式管线会拒绝启动并提示 DeepFilterNet 模型不可用，不再回退到 RNNoise。UI 提供统一的 `柔和 / 标准 / 强力` 降噪强度；当前默认路线是 DeepFilterNet + 回音消除。下一步需要根据真实设备测试继续调队列容量、迟到帧补偿策略和模型资源发布方式。
 
 44.1kHz 真实设备测试当前先保留为后续兼容性项；当前开发环境没有对应设备，不能在本阶段完成实机验证。
 
