@@ -87,6 +87,9 @@ foreach ($marker in @(
 
 $setupMainText = Get-Content -LiteralPath $SetupMain -Raw
 foreach ($marker in @(
+    'windows_subsystem = "windows"',
+    "CREATE_NO_WINDOW",
+    "CommandExt",
     "ProgramFiles",
     "ShellExecuteW",
     "runas",

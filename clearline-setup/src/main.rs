@@ -1,9 +1,13 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use anyhow::{anyhow, bail, Result};
 
@@ -18,6 +22,8 @@ const SETUP_EXE_NAME: &str = "ClearLineSetup.exe";
 const HELPER_RELATIVE_PATH: &str = "installer/clearline-installer-helper.exe";
 const DEVICE_NAME: &str = "ClearLine Virtual Microphone";
 const UNINSTALL_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClearLine";
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SetupCommand {
@@ -241,6 +247,7 @@ fn run_helper(target_dir: &Path, args: &[&str]) -> Result<()> {
         };
         command.arg(expanded);
     }
+    command.creation_flags(CREATE_NO_WINDOW);
     let status = command.status()?;
     if !status.success() {
         bail!("{} failed with status {status}", helper.display());
@@ -347,7 +354,10 @@ fn schedule_or_remove_install_dir(target_dir: &Path) -> Result<()> {
             "timeout /t 2 /nobreak >nul & rmdir /s /q \"{}\"",
             target_dir.display()
         );
-        Command::new("cmd.exe").args(["/C", &command]).spawn()?;
+        let mut cleanup = Command::new("cmd.exe");
+        cleanup.args(["/C", &command]);
+        cleanup.creation_flags(CREATE_NO_WINDOW);
+        cleanup.spawn()?;
         return Ok(());
     }
 
@@ -359,7 +369,10 @@ fn schedule_or_remove_install_dir(target_dir: &Path) -> Result<()> {
 
 #[cfg(windows)]
 fn run_checked(program: &str, args: &[&str]) -> Result<()> {
-    let output = Command::new(program).args(args).output()?;
+    let mut command = Command::new(program);
+    command.args(args);
+    command.creation_flags(CREATE_NO_WINDOW);
+    let output = command.output()?;
     if output.status.success() {
         return Ok(());
     }
