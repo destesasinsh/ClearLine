@@ -689,6 +689,52 @@ impl ClearLineApp {
                     self.refresh_devices();
                 }
             });
+
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(10.0);
+            self.default_recording_device_prompt(ui);
+        });
+    }
+
+    fn default_recording_device_prompt(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(default_recording_device_title())
+                        .size(14.0)
+                        .strong()
+                        .color(ios_text()),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(default_recording_device_message())
+                        .size(13.0)
+                        .color(ios_secondary_text()),
+                );
+            });
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new(open_sound_settings_button_label()).color(ios_blue()),
+                        )
+                        .fill(ios_control_fill())
+                        .stroke(Stroke::NONE)
+                        .corner_radius(12)
+                        .min_size(Vec2::new(112.0, 30.0)),
+                    )
+                    .clicked()
+                {
+                    match windows_settings::open_sound_settings() {
+                        Ok(()) => self.status_message = sound_settings_opened_status().to_owned(),
+                        Err(error) => {
+                            self.status_message = sound_settings_open_failed_status(error);
+                        }
+                    }
+                }
+            });
         });
     }
 
@@ -1518,6 +1564,26 @@ fn output_device_label(device: &AudioOutputDevice) -> String {
     }
 }
 
+fn default_recording_device_title() -> &'static str {
+    "Windows 默认录音设备"
+}
+
+fn default_recording_device_message() -> &'static str {
+    "如需让 Discord、微信、QQ、浏览器会议等应用使用降噪后的声音，请在 Windows 中把虚拟音频线的录音端设为默认录音设备。"
+}
+
+fn open_sound_settings_button_label() -> &'static str {
+    "打开声音设置"
+}
+
+fn sound_settings_opened_status() -> &'static str {
+    "已打开 Windows 声音设置"
+}
+
+fn sound_settings_open_failed_status(error: impl std::fmt::Display) -> String {
+    format!("打开 Windows 声音设置失败：{error}")
+}
+
 fn mode_label(mode: SuppressorMode) -> &'static str {
     match mode {
         SuppressorMode::Bypass => "无降噪",
@@ -1786,6 +1852,23 @@ mod tests {
         let device = AudioOutputDevice::new("out-1", "VB-CABLE Input", true);
 
         assert_eq!(output_device_label(&device), "VB-CABLE Input（默认）");
+    }
+
+    #[test]
+    fn default_recording_device_prompt_labels_are_chinese() {
+        assert_eq!(default_recording_device_title(), "Windows 默认录音设备");
+        assert!(default_recording_device_message().contains("默认录音设备"));
+        assert!(default_recording_device_message().contains("虚拟音频线"));
+        assert_eq!(open_sound_settings_button_label(), "打开声音设置");
+    }
+
+    #[test]
+    fn sound_settings_status_messages_are_chinese() {
+        assert_eq!(sound_settings_opened_status(), "已打开 Windows 声音设置");
+        assert_eq!(
+            sound_settings_open_failed_status("仅 Windows 可用"),
+            "打开 Windows 声音设置失败：仅 Windows 可用"
+        );
     }
 
     #[test]
