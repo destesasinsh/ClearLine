@@ -36,6 +36,24 @@ function Stop-ClearLineLog {
     }
 }
 
+function Get-ClearLineGitCommit {
+    try {
+        $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+        $commit = & git -C $repoRoot rev-parse --short HEAD 2>$null
+        if ($LASTEXITCODE -eq 0 -and $commit) { return $commit.Trim() }
+    } catch {
+    }
+    return "<unknown>"
+}
+
+function Write-ClearLineRunHeader {
+    param([string]$Action, [string]$LogPath)
+
+    Write-Host "ClearLine action: $Action"
+    Write-Host "ClearLine git commit: $(Get-ClearLineGitCommit)"
+    Write-Host "ClearLine log path: $LogPath"
+}
+
 function Test-IsAdmin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
@@ -77,6 +95,7 @@ function Show-Status {
 if ($Action -eq "status") {
     Start-ClearLineLog -Path $LogPath
     try {
+        Write-ClearLineRunHeader -Action $Action -LogPath $LogPath
         Show-Status
         exit 0
     } finally {
@@ -90,6 +109,7 @@ if (-not (Test-IsAdmin)) {
 
 Start-ClearLineLog -Path $LogPath
 try {
+    Write-ClearLineRunHeader -Action $Action -LogPath $LogPath
     $testSigning = Get-TestSigningStatus
     if ($testSigning -ne "On") {
         Write-Host "TESTSIGNING is Off. Enabling it now..."

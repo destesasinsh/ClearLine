@@ -82,7 +82,8 @@ $signChecks = @(
     "Get-AuthenticodeSignature",
     "signtool failed for `$FailureKind",
     "FailureKind `"binary`"",
-    "`"/ph`""
+    "`"/ph`"",
+    "page hashes"
 )
 foreach ($needle in $signChecks) {
     if (-not $signScript.Contains($needle)) {
@@ -116,7 +117,9 @@ $prepareLogChecks = @(
     "Start-Transcript",
     "Stop-Transcript",
     "log.txt",
-    "-LogPath"
+    "-LogPath",
+    "ClearLine git commit",
+    "ClearLine action"
 )
 foreach ($needle in $prepareLogChecks) {
     if (-not $prepareScript.Contains($needle)) {

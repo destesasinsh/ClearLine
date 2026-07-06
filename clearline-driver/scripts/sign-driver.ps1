@@ -72,7 +72,7 @@ function Invoke-SigntoolSign {
     }
 }
 
-Write-Host "Signing package binaries..."
+Write-Host "Signing package binaries with page hashes (/ph)..."
 $binaries = @()
 foreach ($filter in @("*.sys", "*.dll")) {
     $binaries += @(Get-ChildItem -LiteralPath $PackagePath -Filter $filter -File -ErrorAction Stop)
