@@ -11,6 +11,8 @@ $required = @(
     "clearline-driver\third_party\windows-driver-samples\audio\sysvad\TabletAudioSample\TabletAudioSample.vcxproj",
     "clearline-driver\third_party\windows-driver-samples\wil\include\wil\result.h",
     "clearline-driver\scripts\check-driver-env.ps1",
+    "clearline-driver\scripts\install-wdk-components.ps1",
+    "clearline-driver\wdk-desktop.vsconfig",
     "clearline-driver\scripts\build-driver.ps1",
     "clearline-driver\scripts\install-driver.ps1",
     "clearline-driver\scripts\uninstall-driver.ps1",

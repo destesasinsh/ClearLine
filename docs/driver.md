@@ -43,6 +43,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\c
 - `signtool.exe`
 - 开发安装时开启 TESTSIGNING
 
+
+## 安装 WDK / DriverKit 构建组件
+
+如果环境检查显示缺少 `WDK Visual Studio DriverKit MSBuild integration`，运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\install-wdk-components.ps1
+```
+
+脚本会请求管理员权限，安装或修复 `Microsoft.WindowsWDK.10.0.26100`，并用 `clearline-driver\wdk-desktop.vsconfig` 给 Visual Studio 2022 添加 `Component.Microsoft.Windows.DriverKit`。
+
 ## 构建驱动包
 
 ```powershell
