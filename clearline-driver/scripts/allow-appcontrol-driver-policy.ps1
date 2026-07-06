@@ -146,6 +146,8 @@ function New-ClearLineAllowPolicy {
     New-CIPolicy -FilePath $paths.Xml -ScanPath $PackagePath -Level Hash -Fallback Hash -UserPEs -NoShadowCopy -MultiplePolicyFormat | Out-Host
     Set-CIPolicyIdInfo -FilePath $paths.Xml -PolicyName $PolicyName -ResetPolicyID | Out-Host
     Set-CIPolicyIdInfo -FilePath $paths.Xml -SupplementsBasePolicyID $basePolicyId | Out-Host
+    Write-Host "Removing Audit Mode from the ClearLine allow policy..."
+    Set-RuleOption -FilePath $paths.Xml -Option 3 -Delete | Out-Host
     ConvertFrom-CIPolicy -XmlFilePath $paths.Xml -BinaryFilePath $paths.Cip | Out-Host
 
     $policyId = Get-PolicyIdFromXml -XmlPath $paths.Xml

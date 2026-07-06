@@ -164,6 +164,9 @@ $appControlChecks = @(
     "--update-policy",
     "--remove-policy",
     "OperationResult",
+    "Set-RuleOption",
+    "-Option 3",
+    "-Delete",
     "TabletAudioSample.sys",
     "KeywordDetectorContosoAdapter.dll"
 )
