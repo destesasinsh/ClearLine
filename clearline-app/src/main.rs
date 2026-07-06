@@ -99,10 +99,6 @@ impl SuppressorModeSelection {
     }
 }
 
-fn user_selectable_suppressor_modes() -> [SuppressorMode; 1] {
-    [SuppressorMode::HighQuality]
-}
-
 fn default_suppressor_mode() -> SuppressorMode {
     SuppressorMode::HighQuality
 }
@@ -700,41 +696,10 @@ impl ClearLineApp {
         card_frame().show(ui, |ui| {
             let is_running = self.pipeline.state().is_running();
             ui.set_min_width(ui.available_width());
-            section_title(ui, "降噪模式", mode_card_subtitle());
+            section_title(ui, "降噪强度", mode_card_subtitle());
             ui.add_space(10.0);
 
             ui.horizontal(|ui| {
-                for mode in user_selectable_suppressor_modes() {
-                    let selected = self.suppressor_mode.value() == mode;
-                    let button = egui::Button::new(
-                        RichText::new(mode_label(mode))
-                            .size(14.0)
-                            .color(if selected { Color32::WHITE } else { ios_text() }),
-                    )
-                    .fill(if selected {
-                        ios_blue()
-                    } else {
-                        ios_control_fill()
-                    })
-                    .stroke(Stroke::NONE)
-                    .corner_radius(18)
-                    .min_size(Vec2::new(116.0, 36.0));
-
-                    if ui.add_enabled(!is_running, button).clicked() {
-                        self.suppressor_mode = SuppressorModeSelection(mode);
-                        self.save_settings_after_user_change();
-                    }
-                }
-            });
-
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("降噪强度")
-                        .size(13.0)
-                        .strong()
-                        .color(ios_secondary_text()),
-                );
                 for strength in SuppressionStrength::ALL {
                     let selected = self.suppression_strength == strength;
                     let button = egui::Button::new(
@@ -1731,22 +1696,6 @@ mod tests {
     }
 
     #[test]
-    fn user_selectable_modes_hide_bypass() {
-        assert_eq!(
-            user_selectable_suppressor_modes(),
-            [SuppressorMode::HighQuality]
-        );
-    }
-
-    #[test]
-    fn user_selectable_modes_only_show_high_quality() {
-        assert_eq!(
-            user_selectable_suppressor_modes(),
-            [SuppressorMode::HighQuality]
-        );
-    }
-
-    #[test]
     fn default_suppressor_mode_is_high_quality() {
         assert_eq!(default_suppressor_mode(), SuppressorMode::HighQuality);
     }
@@ -2148,6 +2097,23 @@ mod tests {
     #[test]
     fn mode_card_title_is_compact() {
         assert_eq!(mode_card_subtitle(), "");
+    }
+
+    #[test]
+    fn mode_card_only_shows_strength_not_mode_choice() {
+        let source = include_str!("main.rs");
+        let mode_card = source
+            .split("fn mode_card")
+            .nth(1)
+            .and_then(|rest| rest.split("fn auxiliary_toggles_row").next())
+            .expect("mode_card section exists");
+
+        assert!(mode_card.contains("降噪强度"));
+        assert!(mode_card.contains("for strength in SuppressionStrength::ALL"));
+        assert!(!mode_card.contains("降噪模式"));
+        assert!(!mode_card.contains("user_selectable_suppressor_modes"));
+        assert!(!mode_card.contains("mode_label(mode)"));
+        assert!(!mode_card.contains("self.suppressor_mode ="));
     }
 
     #[test]
