@@ -1,7 +1,8 @@
 param(
     [string]$PackagePath = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")) "artifacts\package"),
     [switch]$Json,
-    [switch]$RequireSignedCatalog
+    [switch]$RequireSignedCatalog,
+    [switch]$RequireMachineTrustedCatalog
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,18 +31,40 @@ if ($packageExists) {
     }
 
     $catSignatures = @()
+    $machineTrust = @()
     foreach ($cat in $cats) {
         $sig = Get-AuthenticodeSignature -FilePath $cat.FullName
+        $thumbprint = if ($sig.SignerCertificate) { $sig.SignerCertificate.Thumbprint } else { $null }
+        $rootTrusted = $false
+        $publisherTrusted = $false
+        if ($thumbprint) {
+            $rootTrusted = [bool](Get-ChildItem Cert:\LocalMachine\Root -ErrorAction SilentlyContinue | Where-Object Thumbprint -eq $thumbprint | Select-Object -First 1)
+            $publisherTrusted = [bool](Get-ChildItem Cert:\LocalMachine\TrustedPublisher -ErrorAction SilentlyContinue | Where-Object Thumbprint -eq $thumbprint | Select-Object -First 1)
+        }
         $catSignatures += [pscustomobject]@{
             Path = $cat.FullName
             Status = [string]$sig.Status
             StatusMessage = [string]$sig.StatusMessage
             Signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { $null }
+            Thumbprint = $thumbprint
+            LocalMachineRootTrusted = $rootTrusted
+            LocalMachineTrustedPublisher = $publisherTrusted
+        }
+        $machineTrust += [pscustomobject]@{
+            Catalog = $cat.Name
+            Thumbprint = $thumbprint
+            LocalMachineRootTrusted = $rootTrusted
+            LocalMachineTrustedPublisher = $publisherTrusted
         }
         if ($RequireSignedCatalog -and $sig.Status -ne "Valid") {
             $missing += "valid catalog signature: $($cat.Name)"
         } elseif ($sig.Status -ne "Valid") {
             $warnings += "Catalog is not valid-signed yet: $($cat.Name) ($($sig.Status))"
+        }
+        if ($RequireMachineTrustedCatalog -and (-not $thumbprint -or -not $rootTrusted -or -not $publisherTrusted)) {
+            $missing += "machine-trusted catalog signer: $($cat.Name)"
+        } elseif ($thumbprint -and (-not $rootTrusted -or -not $publisherTrusted)) {
+            $warnings += "Catalog signer is not trusted in LocalMachine Root and TrustedPublisher: $($cat.Name) ($thumbprint)"
         }
     }
 } else {
@@ -56,7 +79,10 @@ $result = [pscustomobject]@{
     Missing = $missing
     Warnings = $warnings
 }
-if ($packageExists) { $result | Add-Member -NotePropertyName CatalogSignatures -NotePropertyValue $catSignatures }
+if ($packageExists) {
+    $result | Add-Member -NotePropertyName CatalogSignatures -NotePropertyValue $catSignatures
+    $result | Add-Member -NotePropertyName MachineTrust -NotePropertyValue $machineTrust
+}
 
 if ($Json) {
     $result | ConvertTo-Json -Depth 6

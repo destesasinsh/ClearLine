@@ -50,7 +50,14 @@ foreach ($storeName in @("Root", "TrustedPublisher")) {
 $cats = Get-ChildItem -LiteralPath $PackagePath -Filter "*.cat" -File -ErrorAction Stop
 if ($cats.Count -eq 0) { throw "No .cat files found under $PackagePath" }
 foreach ($cat in $cats) {
-    & $signtool sign /v /fd SHA256 /s My /n "ClearLine Driver Test Certificate" $cat.FullName
+    $signtoolArgs = @("sign", "/v", "/fd", "SHA256")
+    if ($CurrentUserOnly) {
+        $signtoolArgs += @("/s", "My")
+    } else {
+        $signtoolArgs += @("/sm", "/s", "My")
+    }
+    $signtoolArgs += @("/sha1", $cert.Thumbprint, $cat.FullName)
+    & $signtool @signtoolArgs
     if ($LASTEXITCODE -ne 0) { throw "signtool failed for $($cat.FullName)" }
 }
-Write-Host "Signed $($cats.Count) catalog file(s)."
+Write-Host "Signed $($cats.Count) catalog file(s) with $storeLocation certificate $($cert.Thumbprint)."

@@ -67,7 +67,7 @@ Write-Host "TESTSIGNING is On. Signing package in LocalMachine stores..."
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "Verifying signed package..."
-& (Join-Path $PSScriptRoot "verify-driver-package.ps1") -RequireSignedCatalog
+& (Join-Path $PSScriptRoot "verify-driver-package.ps1") -RequireSignedCatalog -RequireMachineTrustedCatalog
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if ($Action -in @("prepare", "install")) {
