@@ -3,6 +3,7 @@ pub mod echo;
 pub mod frame;
 pub mod pipeline;
 pub mod preprocess;
+pub mod reference;
 pub mod suppressor;
 pub mod virtual_mic;
 
@@ -22,6 +23,9 @@ pub use pipeline::{
     PipelineRuntimeInfo, PipelineState,
 };
 pub use preprocess::{WindNoiseConfig, WindNoiseReducer};
+#[cfg(windows)]
+pub use reference::LoopbackReferenceCapture;
+pub use reference::{ReferenceCaptureStats, ReferenceFrameBuffer};
 pub use suppressor::{
     create_suppressor, create_suppressor_with_deepfilternet_bundle, AudioFrameFormat,
     BypassSuppressor, DeepFilterNetModelBundle, HighQualitySuppressor, LowLatencySuppressor,
