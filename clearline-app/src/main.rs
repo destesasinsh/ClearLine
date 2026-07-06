@@ -24,9 +24,8 @@ use settings::{
     suppressor_mode_from_setting, suppressor_mode_to_setting, PersistedSettings, SettingsStore,
 };
 
-const WINDOW_SCALE: f32 = 1.3;
-const BASE_INITIAL_WINDOW_SIZE: [f32; 2] = [920.0, 560.0];
-const BASE_MINIMUM_WINDOW_SIZE: [f32; 2] = [760.0, 480.0];
+const INITIAL_WINDOW_SIZE: [f32; 2] = [1085.0, 656.0];
+const MINIMUM_WINDOW_SIZE: [f32; 2] = [988.0, 624.0];
 const PACKAGED_DEEPFILTER_MODEL_DIR: &str = "models/deepfilternet";
 const DEEPFILTER_MODEL_DIR_ENV: &str = "CLEARLINE_DF_MODEL_DIR";
 
@@ -50,18 +49,11 @@ fn main() -> eframe::Result {
 }
 
 fn initial_window_size() -> [f32; 2] {
-    scaled_window_size(BASE_INITIAL_WINDOW_SIZE)
+    INITIAL_WINDOW_SIZE
 }
 
 fn minimum_window_size() -> [f32; 2] {
-    scaled_window_size(BASE_MINIMUM_WINDOW_SIZE)
-}
-
-fn scaled_window_size(size: [f32; 2]) -> [f32; 2] {
-    [
-        (size[0] * WINDOW_SCALE).round(),
-        (size[1] * WINDOW_SCALE).round(),
-    ]
+    MINIMUM_WINDOW_SIZE
 }
 
 struct ClearLineApp {
@@ -1864,8 +1856,8 @@ mod tests {
     }
 
     #[test]
-    fn window_sizes_are_scaled_for_desktop_layout() {
-        assert_eq!(initial_window_size(), [1196.0, 728.0]);
+    fn window_sizes_match_desktop_layout_defaults() {
+        assert_eq!(initial_window_size(), [1085.0, 656.0]);
         assert_eq!(minimum_window_size(), [988.0, 624.0]);
     }
 
