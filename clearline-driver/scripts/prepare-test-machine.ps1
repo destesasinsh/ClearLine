@@ -106,6 +106,62 @@ function Write-TestMachineSecurityStatus {
     } catch {
         Write-Host "  query failed: $($_.Exception.Message)"
     }
+
+    Write-Host "CodeIntegrity policy registry:"
+    try {
+        $ciPolicyPath = "HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy"
+        if (Test-Path -LiteralPath $ciPolicyPath) {
+            $ciPolicy = Get-ItemProperty -LiteralPath $ciPolicyPath
+            foreach ($name in @("VerifiedAndReputablePolicyState", "SAC_PreviousState", "SAC_EnforcementReason", "SkuPolicyRequired", "EmodePolicyRequired")) {
+                if ($ciPolicy.PSObject.Properties.Name -contains $name) {
+                    Write-Host "  $name=$($ciPolicy.$name)"
+                } else {
+                    Write-Host "  $name=<missing>"
+                }
+            }
+        } else {
+            Write-Host "  registry key missing"
+        }
+    } catch {
+        Write-Host "  query failed: $($_.Exception.Message)"
+    }
+
+    Write-Host "CodeIntegrity active CIPolicies\Active files:"
+    try {
+        $activePolicyPath = Join-Path $env:SystemRoot "System32\CodeIntegrity\CIPolicies\Active"
+        if (Test-Path -LiteralPath $activePolicyPath) {
+            $activePolicies = @(Get-ChildItem -LiteralPath $activePolicyPath -Filter "*.cip" -File -ErrorAction Stop | Sort-Object Name)
+            if ($activePolicies.Count -eq 0) {
+                Write-Host "  <none>"
+            } else {
+                foreach ($policy in $activePolicies) {
+                    Write-Host ("  {0} size={1} modified={2}" -f $policy.Name, $policy.Length, $policy.LastWriteTime)
+                }
+            }
+        } else {
+            Write-Host "  directory missing: $activePolicyPath"
+        }
+    } catch {
+        Write-Host "  query failed: $($_.Exception.Message)"
+    }
+
+    Write-Host "CiTool.exe --list-policies --json:"
+    try {
+        $ciTool = Join-Path $env:SystemRoot "System32\CiTool.exe"
+        if (Test-Path -LiteralPath $ciTool) {
+            $ciToolOutput = & $ciTool --list-policies --json 2>&1 | Out-String
+            Write-Host "  exit=$LASTEXITCODE"
+            if ($ciToolOutput.Trim()) {
+                $ciToolOutput.Trim() -split "`r?`n" | Select-Object -First 40 | ForEach-Object { Write-Host "  $_" }
+            } else {
+                Write-Host "  <empty>"
+            }
+        } else {
+            Write-Host "  missing: $ciTool"
+        }
+    } catch {
+        Write-Host "  query failed: $($_.Exception.Message)"
+    }
     Write-Host ""
 }
 

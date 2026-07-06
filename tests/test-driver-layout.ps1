@@ -140,7 +140,10 @@ $prepareLogChecks = @(
     "Confirm-SecureBootUEFI",
     "Win32_DeviceGuard",
     "bcdedit /enum",
-    "HypervisorEnforcedCodeIntegrity"
+    "HypervisorEnforcedCodeIntegrity",
+    "CiTool.exe",
+    "CIPolicies\Active",
+    "SAC_"
 )
 foreach ($needle in $prepareLogChecks) {
     if (-not $prepareScript.Contains($needle)) {
