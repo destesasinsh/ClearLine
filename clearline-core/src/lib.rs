@@ -3,6 +3,7 @@ pub mod frame;
 pub mod pipeline;
 pub mod preprocess;
 pub mod suppressor;
+pub mod virtual_mic;
 
 pub use device::{
     AudioInputDevice, AudioOutputDevice, CpalDeviceEnumerator, DeviceEnumerator, DeviceId,
@@ -20,6 +21,7 @@ pub use suppressor::{
     NoiseSuppressor, SuppressionStrength, SuppressorMode, SuppressorRuntimeInfo,
     SuppressorWorkerDiagnostics,
 };
+pub use virtual_mic::{ClearLinePingResponse, VirtualMicControl};
 
 use thiserror::Error;
 
@@ -56,4 +58,7 @@ pub enum ClearLineError {
 
     #[error("audio pipeline is already running")]
     PipelineAlreadyRunning,
+
+    #[error("virtual microphone control failed: {0}")]
+    VirtualMicControl(String),
 }

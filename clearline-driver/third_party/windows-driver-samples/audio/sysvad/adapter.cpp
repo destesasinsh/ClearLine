@@ -43,6 +43,26 @@ typedef void (*fnPcDriverUnload) (PDRIVER_OBJECT);
 fnPcDriverUnload gPCDriverUnloadRoutine = NULL;
 extern "C" DRIVER_UNLOAD DriverUnload;
 
+#define CLEARLINE_CONTROL_DEVICE_NAME      L"\\Device\\ClearLineControl"
+#define CLEARLINE_CONTROL_DOS_SYMBOLIC_LINK L"\\DosDevices\\ClearLineControl"
+#define CLEARLINE_IOCTL_INDEX              0x801
+#define IOCTL_CLEARLINE_PING               CTL_CODE(FILE_DEVICE_UNKNOWN, CLEARLINE_IOCTL_INDEX, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define CLEARLINE_PING_MAGIC               0x436C7243
+#define CLEARLINE_PING_VERSION             1
+
+typedef struct _ClearLinePingResponse
+{
+    ULONG Magic;
+    ULONG Version;
+    ULONG SampleRateHz;
+    ULONG Channels;
+} ClearLinePingResponse;
+
+PDEVICE_OBJECT gClearLineControlDeviceObject = NULL;
+PDRIVER_DISPATCH gClearLineSavedCreateDispatch = NULL;
+PDRIVER_DISPATCH gClearLineSavedCloseDispatch = NULL;
+PDRIVER_DISPATCH gClearLineSavedDeviceControlDispatch = NULL;
+
 #ifdef _USE_SingleComponentMultiFxStates
 C_ASSERT(sizeof(POHANDLE) == sizeof(PVOID));
 
@@ -245,6 +265,23 @@ StartDevice
 _Dispatch_type_(IRP_MJ_PNP)
 DRIVER_DISPATCH PnpHandler;
 
+_Dispatch_type_(IRP_MJ_CREATE)
+DRIVER_DISPATCH ClearLineControlDispatchCreateClose;
+
+_Dispatch_type_(IRP_MJ_CLOSE)
+DRIVER_DISPATCH ClearLineControlDispatchCreateClose;
+
+_Dispatch_type_(IRP_MJ_DEVICE_CONTROL)
+DRIVER_DISPATCH ClearLineControlDispatchDeviceControl;
+
+NTSTATUS
+ClearLineCreateControlDevice(
+    _In_ PDRIVER_OBJECT DriverObject
+);
+
+void
+ClearLineDestroyControlDevice();
+
 //
 // Rendering streams are not saved to a file by default. Use the registry value 
 // DoNotCreateDataFiles (DWORD) = 0 to override this default.
@@ -299,6 +336,182 @@ void ReleaseRegistryStringBuffer()
     }
 }
 
+NTSTATUS
+ClearLineForwardIrp(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp,
+    _In_opt_ PDRIVER_DISPATCH SavedDispatch
+)
+{
+    if (SavedDispatch != NULL)
+    {
+        return SavedDispatch(DeviceObject, Irp);
+    }
+
+    return PcDispatchIrp(DeviceObject, Irp);
+}
+
+void
+ClearLineCompleteIrp(
+    _Inout_ PIRP Irp,
+    _In_ NTSTATUS Status,
+    _In_ ULONG_PTR Information
+)
+{
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = Information;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+}
+
+#pragma code_seg("PAGE")
+NTSTATUS
+ClearLineCreateControlDevice(
+    _In_ PDRIVER_OBJECT DriverObject
+)
+{
+    PAGED_CODE();
+
+    NTSTATUS ntStatus = STATUS_SUCCESS;
+    UNICODE_STRING deviceName;
+    UNICODE_STRING symbolicLink;
+
+    RtlInitUnicodeString(&deviceName, CLEARLINE_CONTROL_DEVICE_NAME);
+    RtlInitUnicodeString(&symbolicLink, CLEARLINE_CONTROL_DOS_SYMBOLIC_LINK);
+
+    if (gClearLineControlDeviceObject != NULL)
+    {
+        return STATUS_SUCCESS;
+    }
+
+    ntStatus = IoCreateDevice(
+        DriverObject,
+        0,
+        &deviceName,
+        FILE_DEVICE_UNKNOWN,
+        FILE_DEVICE_SECURE_OPEN,
+        FALSE,
+        &gClearLineControlDeviceObject);
+    IF_FAILED_ACTION_JUMP(
+        ntStatus,
+        DPF(D_ERROR, ("ClearLine IoCreateDevice failed, 0x%x", ntStatus)),
+        Exit);
+
+    gClearLineControlDeviceObject->Flags |= DO_BUFFERED_IO;
+    gClearLineControlDeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
+
+    ntStatus = IoCreateSymbolicLink(&symbolicLink, &deviceName);
+    IF_FAILED_ACTION_JUMP(
+        ntStatus,
+        DPF(D_ERROR, ("ClearLine IoCreateSymbolicLink failed, 0x%x", ntStatus)),
+        Exit);
+
+    DPF(D_TERSE, ("ClearLine control device created"));
+
+Exit:
+    if (!NT_SUCCESS(ntStatus))
+    {
+        ClearLineDestroyControlDevice();
+    }
+
+    return ntStatus;
+}
+
+#pragma code_seg("PAGE")
+void
+ClearLineDestroyControlDevice()
+{
+    PAGED_CODE();
+
+    UNICODE_STRING symbolicLink;
+    RtlInitUnicodeString(&symbolicLink, CLEARLINE_CONTROL_DOS_SYMBOLIC_LINK);
+
+    IoDeleteSymbolicLink(&symbolicLink);
+
+    if (gClearLineControlDeviceObject != NULL)
+    {
+        IoDeleteDevice(gClearLineControlDeviceObject);
+        gClearLineControlDeviceObject = NULL;
+    }
+}
+
+#pragma code_seg("PAGE")
+NTSTATUS
+ClearLineControlDispatchCreateClose(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp
+)
+{
+    PAGED_CODE();
+
+    if (DeviceObject != gClearLineControlDeviceObject)
+    {
+        IO_STACK_LOCATION* stack = IoGetCurrentIrpStackLocation(Irp);
+        PDRIVER_DISPATCH savedDispatch =
+            stack->MajorFunction == IRP_MJ_CREATE
+                ? gClearLineSavedCreateDispatch
+                : gClearLineSavedCloseDispatch;
+        return ClearLineForwardIrp(DeviceObject, Irp, savedDispatch);
+    }
+
+    ClearLineCompleteIrp(Irp, STATUS_SUCCESS, 0);
+    return STATUS_SUCCESS;
+}
+
+#pragma code_seg("PAGE")
+NTSTATUS
+ClearLineControlDispatchDeviceControl(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _Inout_ PIRP Irp
+)
+{
+    PAGED_CODE();
+
+    if (DeviceObject != gClearLineControlDeviceObject)
+    {
+        return ClearLineForwardIrp(DeviceObject, Irp, gClearLineSavedDeviceControlDispatch);
+    }
+
+    NTSTATUS ntStatus = STATUS_INVALID_DEVICE_REQUEST;
+    ULONG_PTR information = 0;
+    IO_STACK_LOCATION* stack = IoGetCurrentIrpStackLocation(Irp);
+    ULONG ioControlCode = stack->Parameters.DeviceIoControl.IoControlCode;
+
+    switch (ioControlCode)
+    {
+    case IOCTL_CLEARLINE_PING:
+    {
+        if (stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(ClearLinePingResponse))
+        {
+            ntStatus = STATUS_BUFFER_TOO_SMALL;
+            break;
+        }
+
+        if (Irp->AssociatedIrp.SystemBuffer == NULL)
+        {
+            ntStatus = STATUS_INVALID_USER_BUFFER;
+            break;
+        }
+
+        ClearLinePingResponse* response =
+            static_cast<ClearLinePingResponse*>(Irp->AssociatedIrp.SystemBuffer);
+        response->Magic = CLEARLINE_PING_MAGIC;
+        response->Version = CLEARLINE_PING_VERSION;
+        response->SampleRateHz = 48000;
+        response->Channels = 1;
+        information = sizeof(ClearLinePingResponse);
+        ntStatus = STATUS_SUCCESS;
+        break;
+    }
+
+    default:
+        ntStatus = STATUS_INVALID_DEVICE_REQUEST;
+        break;
+    }
+
+    ClearLineCompleteIrp(Irp, ntStatus, information);
+    return ntStatus;
+}
+
 //=============================================================================
 #pragma code_seg("PAGE")
 extern "C"
@@ -325,6 +538,8 @@ Environment:
     PAGED_CODE(); 
 
     DPF(D_TERSE, ("[DriverUnload]"));
+
+    ClearLineDestroyControlDevice();
 
     ReleaseRegistryStringBuffer();
 
@@ -578,6 +793,20 @@ Return Value:
         DPF(D_ERROR, ("PcInitializeAdapterDriver failed, 0x%x", ntStatus)),
         Done);
 
+    gClearLineSavedCreateDispatch = DriverObject->MajorFunction[IRP_MJ_CREATE];
+    gClearLineSavedCloseDispatch = DriverObject->MajorFunction[IRP_MJ_CLOSE];
+    gClearLineSavedDeviceControlDispatch = DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL];
+
+    ntStatus = ClearLineCreateControlDevice(DriverObject);
+    IF_FAILED_ACTION_JUMP(
+        ntStatus,
+        DPF(D_ERROR, ("ClearLineCreateControlDevice failed, 0x%x", ntStatus)),
+        Done);
+
+    DriverObject->MajorFunction[IRP_MJ_CREATE] = ClearLineControlDispatchCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_CLOSE] = ClearLineControlDispatchCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = ClearLineControlDispatchDeviceControl;
+
     //
     // To intercept stop/remove/surprise-remove.
     //
@@ -598,6 +827,8 @@ Done:
 
     if (!NT_SUCCESS(ntStatus))
     {
+        ClearLineDestroyControlDevice();
+
         if (WdfGetDriver() != NULL)
         {
             WdfDriverMiniportUnload(WdfGetDriver());

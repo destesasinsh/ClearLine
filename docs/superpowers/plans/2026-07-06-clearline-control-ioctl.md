@@ -24,11 +24,11 @@
 **Files:**
 - Modify: `clearline-driver/third_party/windows-driver-samples/audio/sysvad/adapter.cpp`
 
-- [ ] Add a named WDM control device `\\Device\\ClearLineControl` and DOS link `\\DosDevices\\ClearLineControl`.
-- [ ] Save original PortCls dispatch entries for create/close/device-control.
-- [ ] Handle create/close on the control device and forward other device objects to PortCls.
-- [ ] Handle `IOCTL_CLEARLINE_PING` with a fixed `ClearLinePingResponse`.
-- [ ] Delete the control symbolic link and device in `DriverUnload`.
+- [x] Add a named WDM control device `\\Device\\ClearLineControl` and DOS link `\\DosDevices\\ClearLineControl`.
+- [x] Save original PortCls dispatch entries for create/close/device-control.
+- [x] Handle create/close on the control device and forward other device objects to PortCls.
+- [x] Handle `IOCTL_CLEARLINE_PING` with a fixed `ClearLinePingResponse`.
+- [x] Delete the control symbolic link and device in `DriverUnload`.
 
 ### Task 3: Rust Probe
 
@@ -39,9 +39,9 @@
 - Create: `clearline-core/src/virtual_mic.rs`
 - Create: `clearline-core/examples/probe_virtual_mic.rs`
 
-- [ ] Add `windows-sys` dependency for Win32 file/device APIs.
-- [ ] Implement `VirtualMicControl::ping()` using `CreateFileW` and `DeviceIoControl`.
-- [ ] Add `probe_virtual_mic` example.
+- [x] Add `windows-sys` dependency for Win32 file/device APIs.
+- [x] Implement `VirtualMicControl::ping()` using `CreateFileW` and `DeviceIoControl`.
+- [x] Add `probe_virtual_mic` example.
 
 ### Task 4: Verify and Commit
 

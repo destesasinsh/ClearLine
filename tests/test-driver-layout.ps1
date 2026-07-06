@@ -119,6 +119,39 @@ foreach ($needle in @("&SpeakerMiniports", "&SpeakerHpMiniports", "&HdmiMiniport
     }
 }
 
+$adapterPath = Join-Path $Root "clearline-driver\third_party\windows-driver-samples\audio\sysvad\adapter.cpp"
+$adapter = Get-Content -LiteralPath $adapterPath -Raw
+$controlChecks = @(
+    "CLEARLINE_CONTROL_DEVICE_NAME",
+    "CLEARLINE_CONTROL_DOS_SYMBOLIC_LINK",
+    "IOCTL_CLEARLINE_PING",
+    "ClearLinePingResponse",
+    "ClearLineControlDispatchDeviceControl",
+    "IoCreateDevice",
+    "IoCreateSymbolicLink",
+    "IoDeleteSymbolicLink",
+    "IoDeleteDevice"
+)
+foreach ($needle in $controlChecks) {
+    if (-not $adapter.Contains($needle)) {
+        Write-Host "adapter.cpp is missing ClearLine control channel marker: $needle"
+        exit 1
+    }
+}
+
+$virtualMicPath = Join-Path $Root "clearline-core\src\virtual_mic.rs"
+if (-not (Test-Path -LiteralPath $virtualMicPath)) {
+    Write-Host "clearline-core must include virtual mic control module: clearline-core\src\virtual_mic.rs"
+    exit 1
+}
+$virtualMic = Get-Content -LiteralPath $virtualMicPath -Raw
+foreach ($needle in @("CLEARLINE_CONTROL_PATH", "IOCTL_CLEARLINE_PING", "VirtualMicControl", "DeviceIoControl", "ClearLinePingResponse")) {
+    if (-not $virtualMic.Contains($needle)) {
+        Write-Host "virtual_mic.rs is missing ClearLine control channel marker: $needle"
+        exit 1
+    }
+}
+
 $checkDeviceScriptPath = Join-Path $Root "clearline-driver\scripts\check-device.ps1"
 $checkDeviceScript = Get-Content -LiteralPath $checkDeviceScriptPath -Raw
 foreach ($needle in @("DEVPKEY_Device_ProblemStatus", "Microsoft-Windows-CodeIntegrity/Operational")) {
