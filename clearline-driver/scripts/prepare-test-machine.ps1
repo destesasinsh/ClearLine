@@ -1,10 +1,40 @@
 param(
     [ValidateSet("prepare", "install", "status")]
     [string]$Action = "prepare",
+    [string]$LogPath,
     [switch]$NoElevate
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not $LogPath) {
+    $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+    $LogPath = Join-Path $repoRoot "log.txt"
+}
+
+$script:TranscriptStarted = $false
+
+function Start-ClearLineLog {
+    param([string]$Path)
+
+    $parent = Split-Path -Parent $Path
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    if (Test-Path -LiteralPath $Path) {
+        Remove-Item -LiteralPath $Path -Force
+    }
+    Start-Transcript -Path $Path -Force | Out-Null
+    $script:TranscriptStarted = $true
+    Write-Host "ClearLine log: $Path"
+}
+
+function Stop-ClearLineLog {
+    if ($script:TranscriptStarted) {
+        Stop-Transcript | Out-Null
+        $script:TranscriptStarted = $false
+    }
+}
 
 function Test-IsAdmin {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -13,7 +43,7 @@ function Test-IsAdmin {
 }
 
 function Invoke-ElevatedSelf {
-    param([string]$Action)
+    param([string]$Action, [string]$LogPath)
     if ($NoElevate) { throw "Run this script from an elevated PowerShell window." }
     $script = $MyInvocation.MyCommand.Path
     $argList = @(
@@ -21,6 +51,7 @@ function Invoke-ElevatedSelf {
         "-ExecutionPolicy", "Bypass",
         "-File", "`"$script`"",
         "-Action", $Action,
+        "-LogPath", "`"$LogPath`"",
         "-NoElevate"
     ) -join " "
     Write-Host "Requesting elevation for ClearLine driver test-machine preparation..."
@@ -44,35 +75,45 @@ function Show-Status {
 }
 
 if ($Action -eq "status") {
-    Show-Status
-    exit 0
+    Start-ClearLineLog -Path $LogPath
+    try {
+        Show-Status
+        exit 0
+    } finally {
+        Stop-ClearLineLog
+    }
 }
 
 if (-not (Test-IsAdmin)) {
-    Invoke-ElevatedSelf -Action $Action
+    Invoke-ElevatedSelf -Action $Action -LogPath $LogPath
 }
 
-$testSigning = Get-TestSigningStatus
-if ($testSigning -ne "On") {
-    Write-Host "TESTSIGNING is Off. Enabling it now..."
-    & bcdedit /set TESTSIGNING ON
-    if ($LASTEXITCODE -ne 0) { throw "bcdedit /set TESTSIGNING ON failed with exit code $LASTEXITCODE" }
-    Write-Host "TESTSIGNING has been enabled in the boot configuration. Reboot Windows, then run:"
-    Write-Host "powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\prepare-test-machine.ps1 -Action install"
-    exit 3
-}
+Start-ClearLineLog -Path $LogPath
+try {
+    $testSigning = Get-TestSigningStatus
+    if ($testSigning -ne "On") {
+        Write-Host "TESTSIGNING is Off. Enabling it now..."
+        & bcdedit /set TESTSIGNING ON
+        if ($LASTEXITCODE -ne 0) { throw "bcdedit /set TESTSIGNING ON failed with exit code $LASTEXITCODE" }
+        Write-Host "TESTSIGNING has been enabled in the boot configuration. Reboot Windows, then run:"
+        Write-Host "powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\prepare-test-machine.ps1 -Action install"
+        exit 3
+    }
 
-Write-Host "TESTSIGNING is On. Signing package in LocalMachine stores..."
-& (Join-Path $PSScriptRoot "sign-driver.ps1") -NoElevate
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-Write-Host "Verifying signed package..."
-& (Join-Path $PSScriptRoot "verify-driver-package.ps1") -RequireSignedCatalog -RequireMachineTrustedCatalog -RequireMachineTrustedBinaries
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-if ($Action -in @("prepare", "install")) {
-    Write-Host "Installing ClearLine virtual audio driver..."
-    & (Join-Path $PSScriptRoot "install-driver.ps1") -NoElevate
+    Write-Host "TESTSIGNING is On. Signing package in LocalMachine stores..."
+    & (Join-Path $PSScriptRoot "sign-driver.ps1") -NoElevate
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    & (Join-Path $PSScriptRoot "check-device.ps1")
+
+    Write-Host "Verifying signed package..."
+    & (Join-Path $PSScriptRoot "verify-driver-package.ps1") -RequireSignedCatalog -RequireMachineTrustedCatalog -RequireMachineTrustedBinaries
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    if ($Action -in @("prepare", "install")) {
+        Write-Host "Installing ClearLine virtual audio driver..."
+        & (Join-Path $PSScriptRoot "install-driver.ps1") -NoElevate
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        & (Join-Path $PSScriptRoot "check-device.ps1")
+    }
+} finally {
+    Stop-ClearLineLog
 }

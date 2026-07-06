@@ -110,5 +110,25 @@ if (-not $prepareScript.Contains("-RequireMachineTrustedBinaries")) {
     Write-Host "prepare-test-machine.ps1 must require machine-trusted binary signatures"
     exit 1
 }
+$prepareLogChecks = @(
+    "[string]`$LogPath",
+    "Start-Transcript",
+    "Stop-Transcript",
+    "log.txt",
+    "-LogPath"
+)
+foreach ($needle in $prepareLogChecks) {
+    if (-not $prepareScript.Contains($needle)) {
+        Write-Host "prepare-test-machine.ps1 is missing log marker: $needle"
+        exit 1
+    }
+}
+
+$gitignorePath = Join-Path $Root ".gitignore"
+$gitignore = Get-Content -LiteralPath $gitignorePath -Raw
+if (-not $gitignore.Contains("log.txt")) {
+    Write-Host ".gitignore must ignore log.txt"
+    exit 1
+}
 
 Write-Host "ClearLine driver layout OK"
