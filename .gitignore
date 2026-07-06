@@ -6,3 +6,9 @@ skills-lock.json
 *.pdb
 *.exe
 *.log
+clearline-driver/artifacts/
+clearline-driver/**/Debug/
+clearline-driver/**/Release/
+clearline-driver/**/*.user
+clearline-driver/**/*.tlog
+clearline-driver/**/*.lastbuildstate

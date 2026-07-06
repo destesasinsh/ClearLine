@@ -1,0 +1,102 @@
+param(
+    [string]$PackagePath = (Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")) "artifacts\package"),
+    [string]$HardwareId = "Root\ClearLineVirtualAudio"
+)
+
+$ErrorActionPreference = "Stop"
+
+function Assert-Admin {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw "Run this script from an elevated PowerShell window."
+    }
+}
+
+function Register-RootDevice {
+    param([string]$HardwareId, [string]$Description)
+
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class ClearLineSetupApi
+{
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SP_DEVINFO_DATA
+    {
+        public UInt32 cbSize;
+        public Guid ClassGuid;
+        public UInt32 DevInst;
+        public IntPtr Reserved;
+    }
+
+    public const UInt32 DICD_GENERATE_ID = 0x00000001;
+    public const UInt32 SPDRP_HARDWAREID = 0x00000001;
+    public const UInt32 DIF_REGISTERDEVICE = 0x00000019;
+
+    [DllImport("setupapi.dll", SetLastError=true)]
+    public static extern IntPtr SetupDiCreateDeviceInfoList(ref Guid ClassGuid, IntPtr hwndParent);
+
+    [DllImport("setupapi.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    public static extern bool SetupDiCreateDeviceInfo(IntPtr DeviceInfoSet, string DeviceName, ref Guid ClassGuid, string DeviceDescription, IntPtr hwndParent, UInt32 CreationFlags, ref SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", SetLastError=true)]
+    public static extern bool SetupDiSetDeviceRegistryProperty(IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, UInt32 Property, byte[] PropertyBuffer, UInt32 PropertyBufferSize);
+
+    [DllImport("setupapi.dll", SetLastError=true)]
+    public static extern bool SetupDiCallClassInstaller(UInt32 InstallFunction, IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData);
+
+    [DllImport("setupapi.dll", SetLastError=true)]
+    public static extern bool SetupDiDestroyDeviceInfoList(IntPtr DeviceInfoSet);
+
+    [DllImport("newdev.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+    public static extern bool UpdateDriverForPlugAndPlayDevices(IntPtr hwndParent, string HardwareId, string FullInfPath, UInt32 InstallFlags, out bool RebootRequired);
+}
+'@
+
+    $mediaClass = [Guid]"4d36e96c-e325-11ce-bfc1-08002be10318"
+    $set = [ClearLineSetupApi]::SetupDiCreateDeviceInfoList([ref]$mediaClass, [IntPtr]::Zero)
+    if ($set -eq [IntPtr]::Zero -or $set -eq [IntPtr](-1)) {
+        throw "SetupDiCreateDeviceInfoList failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+    }
+    try {
+        $data = New-Object ClearLineSetupApi+SP_DEVINFO_DATA
+        $data.cbSize = [Runtime.InteropServices.Marshal]::SizeOf([type]"ClearLineSetupApi+SP_DEVINFO_DATA")
+        if (-not [ClearLineSetupApi]::SetupDiCreateDeviceInfo($set, "ClearLineVirtualAudio", [ref]$mediaClass, $Description, [IntPtr]::Zero, [ClearLineSetupApi]::DICD_GENERATE_ID, [ref]$data)) {
+            $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            if ($err -ne 0xE000020D) { throw "SetupDiCreateDeviceInfo failed: $err" }
+        }
+        $multiSz = [Text.Encoding]::Unicode.GetBytes($HardwareId + "`0`0")
+        if (-not [ClearLineSetupApi]::SetupDiSetDeviceRegistryProperty($set, [ref]$data, [ClearLineSetupApi]::SPDRP_HARDWAREID, $multiSz, [uint32]$multiSz.Length)) {
+            throw "SetupDiSetDeviceRegistryProperty failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+        }
+        if (-not [ClearLineSetupApi]::SetupDiCallClassInstaller([ClearLineSetupApi]::DIF_REGISTERDEVICE, $set, [ref]$data)) {
+            $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            if ($err -ne 0xE000020D) { throw "SetupDiCallClassInstaller(DIF_REGISTERDEVICE) failed: $err" }
+        }
+    } finally {
+        [void][ClearLineSetupApi]::SetupDiDestroyDeviceInfoList($set)
+    }
+}
+
+Assert-Admin
+$package = Resolve-Path -LiteralPath $PackagePath
+$inf = Join-Path $package "ClearLineVirtualAudio.inf"
+if (-not (Test-Path -LiteralPath $inf)) { throw "ClearLineVirtualAudio.inf not found in package: $package" }
+
+Write-Host "Adding driver package to Driver Store..."
+& pnputil /add-driver $inf /install
+if ($LASTEXITCODE -ne 0) { throw "pnputil /add-driver failed with exit code $LASTEXITCODE" }
+
+Write-Host "Creating root-enumerated ClearLine virtual audio device if needed..."
+Register-RootDevice -HardwareId $HardwareId -Description "ClearLine Virtual Microphone"
+
+Write-Host "Binding driver to $HardwareId..."
+$rebootRequired = $false
+[void][ClearLineSetupApi]::UpdateDriverForPlugAndPlayDevices([IntPtr]::Zero, $HardwareId, (Resolve-Path -LiteralPath $inf).Path, 0, [ref]$rebootRequired)
+& pnputil /scan-devices | Out-Host
+
+Write-Host "Installed ClearLine virtual audio driver. Reboot required: $rebootRequired"
+& (Join-Path $PSScriptRoot "check-device.ps1")

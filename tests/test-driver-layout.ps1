@@ -1,0 +1,48 @@
+param(
+    [string]$Root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+)
+
+$ErrorActionPreference = "Stop"
+
+$required = @(
+    "clearline-driver\ClearLineVirtualAudio\ClearLineVirtualAudio.vcxproj",
+    "clearline-driver\ClearLineVirtualAudio\ClearLineVirtualAudio.inf",
+    "clearline-driver\third_party\windows-driver-samples\audio\sysvad\sysvad.sln",
+    "clearline-driver\third_party\windows-driver-samples\audio\sysvad\TabletAudioSample\TabletAudioSample.vcxproj",
+    "clearline-driver\third_party\windows-driver-samples\wil\include\wil\result.h",
+    "clearline-driver\scripts\check-driver-env.ps1",
+    "clearline-driver\scripts\build-driver.ps1",
+    "clearline-driver\scripts\install-driver.ps1",
+    "clearline-driver\scripts\uninstall-driver.ps1",
+    "clearline-driver\scripts\check-device.ps1",
+    "docs\driver.md"
+)
+
+$missing = @()
+foreach ($rel in $required) {
+    if (-not (Test-Path -LiteralPath (Join-Path $Root $rel))) {
+        $missing += $rel
+    }
+}
+
+if ($missing.Count -gt 0) {
+    Write-Host "Missing driver files:"
+    $missing | ForEach-Object { Write-Host " - $_" }
+    exit 1
+}
+
+$infPath = Join-Path $Root "clearline-driver\ClearLineVirtualAudio\ClearLineVirtualAudio.inf"
+$inf = Get-Content -LiteralPath $infPath -Raw -Encoding Unicode
+$checks = @(
+    "Root\ClearLineVirtualAudio",
+    "ClearLine Virtual Microphone",
+    "ClearLine"
+)
+foreach ($needle in $checks) {
+    if ($inf -notlike "*$needle*") {
+        Write-Host "ClearLineVirtualAudio.inf is missing marker: $needle"
+        exit 1
+    }
+}
+
+Write-Host "ClearLine driver layout OK"

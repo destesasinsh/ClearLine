@@ -1,0 +1,112 @@
+# ClearLine Virtual Audio Driver
+
+ClearLine 的自研虚拟音频设备从 Microsoft SYSVAD 开始做，不再把 VB-CABLE 作为长期方案。Rust 主程序继续负责真实麦克风采集、RNNoise / DeepFilterNet 降噪和实时调度；内核态驱动负责向 Windows 暴露 `ClearLine Virtual Microphone` 录音设备。
+
+## 当前驱动基线
+
+当前仓库已引入 SYSVAD 和 WIL 的最小第三方源码：
+
+- `clearline-driver/third_party/windows-driver-samples/audio/sysvad`
+- `clearline-driver/third_party/windows-driver-samples/wil`
+
+ClearLine 自有入口放在：
+
+- `clearline-driver/ClearLineVirtualAudio/ClearLineVirtualAudio.vcxproj`
+- `clearline-driver/ClearLineVirtualAudio/ClearLineVirtualAudio.inf`
+
+`ClearLineVirtualAudio.inf` 使用 root-enumerated 硬件 ID：
+
+```text
+Root\ClearLineVirtualAudio
+```
+
+设备显示名称目标：
+
+```text
+ClearLine Virtual Microphone
+```
+
+当前 `.sys` 仍沿用 SYSVAD 的 `TabletAudioSample.sys` 构建产物。下一阶段会把源码从第三方目录复制到 ClearLine 自有目录后再重命名二进制、裁剪多余端点，并加入用户态 PCM 注入通道。
+
+## 本机环境检查
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\check-driver-env.ps1
+```
+
+需要：
+
+- Visual Studio 2022 C++ build tools
+- Windows SDK
+- Windows Driver Kit 与 Visual Studio DriverKit MSBuild 集成
+- `inf2cat.exe`
+- `signtool.exe`
+- 开发安装时开启 TESTSIGNING
+
+## 构建驱动包
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\build-driver.ps1 -Configuration Debug -Platform x64
+```
+
+输出目录：
+
+```text
+clearline-driver\artifacts\package
+```
+
+包内应包含：
+
+- `ClearLineVirtualAudio.inf`
+- `TabletAudioSample.sys`
+- `KeywordDetectorContosoAdapter.dll`，如果对应项目构建成功
+- `*.cat`，当 `inf2cat.exe` 可用时生成
+
+## 测试签名
+
+开发机需要管理员 PowerShell：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\sign-driver.ps1
+```
+
+该脚本创建或复用 `CN=ClearLine Driver Test Certificate`，导入 `LocalMachine\Root` 和 `LocalMachine\TrustedPublisher`，然后签名包内 `.cat`。
+
+## 安装
+
+管理员 PowerShell：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\install-driver.ps1
+```
+
+脚本会：
+
+1. 将 `ClearLineVirtualAudio.inf` 加入 Driver Store。
+2. 使用 SetupAPI 创建 `Root\ClearLineVirtualAudio` root-enumerated 设备。
+3. 调用 `UpdateDriverForPlugAndPlayDevices` 绑定驱动。
+4. 扫描设备并输出 ClearLine 设备状态。
+
+## 检查设备
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\check-device.ps1
+```
+
+预期能看到 `ClearLine Virtual Microphone` 或 `ROOT\CLEARLINEVIRTUALAUDIO` 相关设备。
+
+## 卸载
+
+管理员 PowerShell：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\uninstall-driver.ps1
+```
+
+## 后续任务
+
+1. 把 SYSVAD 源码从 third_party 复制到 ClearLine-owned driver 目录，正式重命名 driver service、binary、INF、resource 和 endpoint 字符串。
+2. 裁剪到只保留一个 capture endpoint：`ClearLine Virtual Microphone`。
+3. 增加用户态到驱动的数据通道，让 ClearLine Rust app 把降噪后的 PCM 写入驱动缓冲。
+4. 在 Rust app 中增加 `ClearLine Virtual Microphone` 输出后端，替代 VB-CABLE。
+5. 做 HLK / 签名发布链路。
