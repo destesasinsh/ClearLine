@@ -18,6 +18,7 @@ pub use suppressor::{
     create_suppressor, create_suppressor_with_deepfilternet_bundle, AudioFrameFormat,
     BypassSuppressor, DeepFilterNetModelBundle, HighQualitySuppressor, LowLatencySuppressor,
     NoiseSuppressor, SuppressionStrength, SuppressorMode, SuppressorRuntimeInfo,
+    SuppressorWorkerDiagnostics,
 };
 
 use thiserror::Error;

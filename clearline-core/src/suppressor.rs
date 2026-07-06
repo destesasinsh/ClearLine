@@ -172,12 +172,130 @@ impl DeepFilterNetModelBundle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SuppressorWorkerDiagnostics {
+    input_queue_capacity: usize,
+    pending_input_frames: usize,
+    output_queue_capacity: usize,
+    pending_output_frames: usize,
+    dropped_input_frames: u64,
+    dropped_output_frames: u64,
+    late_output_frames: u64,
+    inference_errors: u64,
+    last_inference_time_ms: Option<u32>,
+    max_inference_time_ms: Option<u32>,
+    degraded: bool,
+}
+
+impl SuppressorWorkerDiagnostics {
+    pub fn new(
+        input_queue_capacity: usize,
+        pending_input_frames: usize,
+        output_queue_capacity: usize,
+        pending_output_frames: usize,
+    ) -> Self {
+        Self {
+            input_queue_capacity,
+            pending_input_frames,
+            output_queue_capacity,
+            pending_output_frames,
+            dropped_input_frames: 0,
+            dropped_output_frames: 0,
+            late_output_frames: 0,
+            inference_errors: 0,
+            last_inference_time_ms: None,
+            max_inference_time_ms: None,
+            degraded: false,
+        }
+    }
+
+    pub fn input_queue_capacity(self) -> usize {
+        self.input_queue_capacity
+    }
+
+    pub fn pending_input_frames(self) -> usize {
+        self.pending_input_frames
+    }
+
+    pub fn output_queue_capacity(self) -> usize {
+        self.output_queue_capacity
+    }
+
+    pub fn pending_output_frames(self) -> usize {
+        self.pending_output_frames
+    }
+
+    pub fn dropped_input_frames(self) -> u64 {
+        self.dropped_input_frames
+    }
+
+    pub fn dropped_output_frames(self) -> u64 {
+        self.dropped_output_frames
+    }
+
+    pub fn late_output_frames(self) -> u64 {
+        self.late_output_frames
+    }
+
+    pub fn inference_errors(self) -> u64 {
+        self.inference_errors
+    }
+
+    pub fn last_inference_time_ms(self) -> Option<u32> {
+        self.last_inference_time_ms
+    }
+
+    pub fn max_inference_time_ms(self) -> Option<u32> {
+        self.max_inference_time_ms
+    }
+
+    pub fn is_degraded(self) -> bool {
+        self.degraded
+    }
+
+    pub fn with_dropped_input_frames(mut self, count: u64) -> Self {
+        self.dropped_input_frames = count;
+        self
+    }
+
+    pub fn with_dropped_output_frames(mut self, count: u64) -> Self {
+        self.dropped_output_frames = count;
+        self
+    }
+
+    pub fn with_late_output_frames(mut self, count: u64) -> Self {
+        self.late_output_frames = count;
+        self
+    }
+
+    pub fn with_inference_errors(mut self, count: u64) -> Self {
+        self.inference_errors = count;
+        self
+    }
+
+    pub fn with_last_inference_time_ms(mut self, millis: u32) -> Self {
+        self.last_inference_time_ms = Some(millis);
+        self
+    }
+
+    pub fn with_max_inference_time_ms(mut self, millis: u32) -> Self {
+        self.max_inference_time_ms = Some(millis);
+        self
+    }
+
+    pub fn with_degraded(mut self, degraded: bool) -> Self {
+        self.degraded = degraded;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuppressorRuntimeInfo {
     mode: SuppressorMode,
     backend_name: &'static str,
     frame_size_samples: usize,
     is_real_noise_suppression: bool,
     strength: Option<SuppressionStrength>,
+    worker_diagnostics: Option<SuppressorWorkerDiagnostics>,
 }
 
 impl SuppressorRuntimeInfo {
@@ -193,6 +311,7 @@ impl SuppressorRuntimeInfo {
             frame_size_samples,
             is_real_noise_suppression,
             strength: None,
+            worker_diagnostics: None,
         }
     }
 
@@ -219,6 +338,15 @@ impl SuppressorRuntimeInfo {
 
     pub fn strength(self) -> Option<SuppressionStrength> {
         self.strength
+    }
+
+    pub fn with_worker_diagnostics(mut self, diagnostics: SuppressorWorkerDiagnostics) -> Self {
+        self.worker_diagnostics = Some(diagnostics);
+        self
+    }
+
+    pub fn worker_diagnostics(self) -> Option<SuppressorWorkerDiagnostics> {
+        self.worker_diagnostics
     }
 }
 
@@ -1144,6 +1272,56 @@ mod tests {
     use super::*;
     use crate::ClearLineError;
     use std::fs;
+
+    #[test]
+    fn runtime_info_can_attach_worker_diagnostics() {
+        let diagnostics = SuppressorWorkerDiagnostics::new(3, 1, 3, 2)
+            .with_dropped_input_frames(4)
+            .with_dropped_output_frames(5)
+            .with_late_output_frames(6)
+            .with_inference_errors(7)
+            .with_last_inference_time_ms(8)
+            .with_max_inference_time_ms(9)
+            .with_degraded(true);
+
+        let info = SuppressorRuntimeInfo::new(SuppressorMode::HighQuality, "backend", 480, true)
+            .with_worker_diagnostics(diagnostics);
+
+        assert_eq!(info.worker_diagnostics(), Some(diagnostics));
+        assert_eq!(info.worker_diagnostics().unwrap().input_queue_capacity(), 3);
+        assert_eq!(info.worker_diagnostics().unwrap().pending_input_frames(), 1);
+        assert_eq!(
+            info.worker_diagnostics().unwrap().output_queue_capacity(),
+            3
+        );
+        assert_eq!(
+            info.worker_diagnostics().unwrap().pending_output_frames(),
+            2
+        );
+        assert_eq!(info.worker_diagnostics().unwrap().dropped_input_frames(), 4);
+        assert_eq!(
+            info.worker_diagnostics().unwrap().dropped_output_frames(),
+            5
+        );
+        assert_eq!(info.worker_diagnostics().unwrap().late_output_frames(), 6);
+        assert_eq!(info.worker_diagnostics().unwrap().inference_errors(), 7);
+        assert_eq!(
+            info.worker_diagnostics().unwrap().last_inference_time_ms(),
+            Some(8)
+        );
+        assert_eq!(
+            info.worker_diagnostics().unwrap().max_inference_time_ms(),
+            Some(9)
+        );
+        assert!(info.worker_diagnostics().unwrap().is_degraded());
+    }
+
+    #[test]
+    fn runtime_info_has_no_worker_diagnostics_by_default() {
+        let info = SuppressorRuntimeInfo::new(SuppressorMode::LowLatency, "backend", 480, true);
+
+        assert_eq!(info.worker_diagnostics(), None);
+    }
 
     #[test]
     fn bypass_suppressor_copies_samples() {
