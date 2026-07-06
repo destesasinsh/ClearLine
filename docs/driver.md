@@ -171,6 +171,42 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\c
 
 预期能看到 `ClearLine Virtual Microphone` 或 `ROOT\CLEARLINEVIRTUALAUDIO` 相关设备。
 
+## App Control / CodeIntegrity Code 52 处理
+
+如果设备安装后显示 `ProblemCode = 52`，并且 `check-device.ps1` 的 CodeIntegrity 事件包含：
+
+```text
+file hash could not be found on the system
+0xC0000428
+```
+
+说明驱动包已经进 Driver Store，但当前 Windows App Control / WDAC 策略仍然拦截测试签名驱动。先不要继续反复重签名；应先检查并允许当前测试驱动 hash/page-hash。
+
+生成 ClearLine 测试驱动的 supplemental allow policy：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\allow-appcontrol-driver-policy.ps1 -Action generate
+```
+
+管理员 PowerShell 安装该 allow policy：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\allow-appcontrol-driver-policy.ps1 -Action install
+```
+
+然后重新运行安装检查：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\prepare-test-machine.ps1 -Action install
+cargo run -p clearline-core --example list_devices
+```
+
+如果仍然是 Code 52，重启 Windows 后再运行同样的安装检查。移除测试 allow policy：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-driver\scripts\allow-appcontrol-driver-policy.ps1 -Action remove
+```
+
 ## 卸载
 
 管理员 PowerShell：

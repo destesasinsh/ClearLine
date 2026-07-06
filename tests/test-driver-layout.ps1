@@ -23,6 +23,7 @@ $required = @(
     "clearline-driver\scripts\prepare-test-machine.ps1",
     "clearline-driver\scripts\uninstall-driver.ps1",
     "clearline-driver\scripts\check-device.ps1",
+    "clearline-driver\scripts\allow-appcontrol-driver-policy.ps1",
     "clearline-core\examples\list_devices.rs",
     "docs\driver.md"
 )
@@ -148,6 +149,27 @@ $prepareLogChecks = @(
 foreach ($needle in $prepareLogChecks) {
     if (-not $prepareScript.Contains($needle)) {
         Write-Host "prepare-test-machine.ps1 is missing log marker: $needle"
+        exit 1
+    }
+}
+
+$appControlScriptPath = Join-Path $Root "clearline-driver\scripts\allow-appcontrol-driver-policy.ps1"
+$appControlScript = Get-Content -LiteralPath $appControlScriptPath -Raw
+$appControlChecks = @(
+    "New-CIPolicy",
+    "Set-CIPolicyIdInfo",
+    "SupplementsBasePolicyID",
+    "ConvertFrom-CIPolicy",
+    "CiTool.exe",
+    "--update-policy",
+    "--remove-policy",
+    "OperationResult",
+    "TabletAudioSample.sys",
+    "KeywordDetectorContosoAdapter.dll"
+)
+foreach ($needle in $appControlChecks) {
+    if (-not $appControlScript.Contains($needle)) {
+        Write-Host "allow-appcontrol-driver-policy.ps1 is missing marker: $needle"
         exit 1
     }
 }
