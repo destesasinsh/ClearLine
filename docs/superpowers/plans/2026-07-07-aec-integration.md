@@ -4,9 +4,13 @@
 
 **Goal:** Add a phased acoustic echo cancellation path that can be validated with automated tools first, then exposed for final manual testing after the algorithm and API path run end-to-end.
 
-**Architecture:** Keep AEC as a core audio-processing stage before wind reduction and RNNoise/DeepFilterNet. Capture render/reference audio from the Windows default output device through WASAPI/cpal loopback, feed 10 ms render frames plus 10 ms mic capture frames into a WebRTC AEC3-compatible processor, then pass cleaned capture into the existing ClearLine virtual microphone pipeline. The first milestones are testable without human listening: reference buffering, synthetic echo reduction, and pipeline stage ordering.
+**Architecture:** Keep AEC as a core audio-processing stage before wind reduction and RNNoise/DeepFilterNet. Capture render/reference audio from the Windows default output device through WASAPI/cpal loopback, feed 10 ms render frames plus 10 ms mic capture frames into a WebRTC AEC3-compatible processor, then pass cleaned capture into the existing ClearLine virtual microphone pipeline. The first milestones are testable without human listening: download official Microsoft AEC-Challenge fixtures, prove AEC3 reduces residual echo on real fixture WAVs, then move to reference buffering and pipeline stage ordering.
 
 **Tech Stack:** Rust 2021, `cpal` WASAPI loopback on Windows, optional `aec3` crate for WebRTC AEC3, existing `FrameChunker`, `AudioFrameFormat`, `WindNoiseReducer`, RNNoise, DeepFilterNet, ClearLine Virtual Microphone driver.
+
+
+
+**Plan adjustment 2026-07-07:** Per user direction, official AEC-Challenge audio fixtures are now the first gate. Do not wire AEC into the realtime ClearLine pipeline until `analyze_aec_challenge_fixture` and the ignored fixture test pass on downloaded official WAVs.
 
 ---
 
@@ -31,12 +35,14 @@
 
 ---
 
-### Task 1: Reference audio buffering and loopback probe
+### Task 1: Official AEC-Challenge fixture downloader and analyzer
 
 **Files:**
-- Create: `clearline-core/src/reference.rs`
-- Modify: `clearline-core/src/lib.rs`
-- Create: `clearline-core/examples/probe_loopback_reference.rs`
+- Create: `scripts/download-aec-fixtures.py`
+- Create: `clearline-core/tests/aec_challenge_fixture.rs`
+- Create: `clearline-core/examples/analyze_aec_challenge_fixture.rs`
+- Modify: `clearline-core/Cargo.toml`
+- Modify: `Cargo.toml`
 
 - [ ] **Step 1: Write failing tests for reference buffering**
 

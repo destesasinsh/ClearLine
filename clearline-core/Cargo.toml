@@ -7,6 +7,7 @@ license.workspace = true
 
 [features]
 default = []
+aec = ["dep:aec3"]
 rnnoise = ["dep:nnnoiseless"]
 deepfilternet = [
     "dep:df",
@@ -16,6 +17,7 @@ deepfilternet = [
 ]
 
 [dependencies]
+aec3 = { workspace = true, optional = true }
 df = { package = "deep_filter", git = "https://github.com/Rikorose/DeepFilterNet", rev = "978576aa8400552a4ce9730838c635aa30db5e61", default-features = false, features = ["tract"], optional = true }
 flate2 = { workspace = true, optional = true }
 ndarray = { workspace = true, optional = true }
@@ -31,3 +33,6 @@ windows-sys = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
 ] }
+
+[dev-dependencies]
+hound.workspace = true

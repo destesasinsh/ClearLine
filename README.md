@@ -62,6 +62,19 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
     └── superpowers/
 ```
 
+
+### AEC 回音消除离线验证
+
+AEC 接入先使用 Microsoft AEC-Challenge 官方 synthetic 音频做离线分析，音频下载到 `.dev/aec-fixtures`，不会提交到仓库。
+
+```bash
+python3 scripts/download-aec-fixtures.py --fileid 0 --fileid 1 --fileid 10
+cargo run -p clearline-core --features aec --example analyze_aec_challenge_fixture -- 0 1 10
+cargo test -p clearline-core --features aec --test aec_challenge_fixture -- --ignored --nocapture
+```
+
+当前验收阈值：AEC 输出相对 nearend target 的残差至少改善 1 dB，且输出与 farend 的相关性低于输入。通过该离线验证后，再进入 ClearLine 实时管线集成。
+
 ## 开发命令
 
 格式化：

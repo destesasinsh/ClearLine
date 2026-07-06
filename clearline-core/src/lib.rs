@@ -1,4 +1,5 @@
 pub mod device;
+pub mod echo;
 pub mod frame;
 pub mod pipeline;
 pub mod preprocess;
@@ -8,6 +9,12 @@ pub mod virtual_mic;
 pub use device::{
     AudioInputDevice, AudioOutputDevice, CpalDeviceEnumerator, DeviceEnumerator, DeviceId,
     InputDeviceSelector, OutputDeviceSelector,
+};
+#[cfg(feature = "aec")]
+pub use echo::Aec3EchoCanceller;
+pub use echo::{
+    run_echo_canceller_on_fixture, EchoCanceller, EchoCancellerBackend, EchoCancellerRuntimeInfo,
+    EchoReductionMetrics, GeneratedEchoFixture, NoopEchoCanceller,
 };
 pub use frame::{FrameChunker, FrameChunkerError};
 pub use pipeline::{
@@ -58,6 +65,9 @@ pub enum ClearLineError {
 
     #[error("audio pipeline is already running")]
     PipelineAlreadyRunning,
+
+    #[error("echo cancellation failed: {0}")]
+    EchoCancellation(String),
 
     #[error("virtual microphone control failed: {0}")]
     VirtualMicControl(String),
