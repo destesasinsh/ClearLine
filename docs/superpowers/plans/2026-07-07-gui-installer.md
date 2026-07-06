@@ -106,3 +106,17 @@
 - [x] Verify generated `ClearLineSetup.exe` has PE `Subsystem: 2`.
 - [x] Verify generated `ClearLineSetup.exe` contains `requireAdministrator`.
 - [x] Run full build/test/check verification after manifest embedding.
+
+### Task 9: Setup logging for real install diagnostics
+
+**Files:**
+- Modify: `clearline-setup/src/main.rs`
+- Modify: `tests/test-installer-layout.ps1`
+- Modify: `README.md`
+- Modify: `clearline-installer/README.md`
+
+- [x] Create `%ProgramData%\ClearLine\logs\ClearLineSetup-*.log` at install/uninstall start.
+- [x] Log install/uninstall steps.
+- [x] Capture and log native helper stdout/stderr.
+- [x] Capture and log registry command stdout/stderr.
+- [x] Include log path in success/error message boxes.

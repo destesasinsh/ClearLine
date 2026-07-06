@@ -39,6 +39,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 
 The verifier prints file size, SHA256, version information, and Authenticode status. Unsigned development builds produce a warning but remain usable for local testing.
 
+Install and uninstall logs are written to:
+
+```text
+%ProgramData%\ClearLine\logs\ClearLineSetup-*.log
+```
+
+The log records setup steps, registry commands, and helper stdout/stderr so driver install or device creation failures can be diagnosed after the GUI installer exits.
+
 ## Verify installed state
 
 After running `ClearLineSetup.exe`, verify installed files, uninstall registry entry, Start Menu entry, helper verification, and the ClearLine virtual microphone device:

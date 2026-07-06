@@ -2,9 +2,11 @@
 #![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
 use std::env;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -24,6 +26,36 @@ const DEVICE_NAME: &str = "ClearLine Virtual Microphone";
 const UNINSTALL_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\ClearLine";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
+struct SetupLog {
+    path: PathBuf,
+    file: File,
+}
+
+#[cfg(windows)]
+impl SetupLog {
+    fn create() -> Result<Self> {
+        let path = setup_log_path()?;
+        let parent = path
+            .parent()
+            .ok_or_else(|| anyhow!("invalid setup log path: {}", path.display()))?;
+        fs::create_dir_all(parent)?;
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let mut log = Self { path, file };
+        log.line(format!("{APP_NAME} setup log started"));
+        Ok(log)
+    }
+
+    fn line(&mut self, message: impl AsRef<str>) {
+        let _ = writeln!(self.file, "{}", message.as_ref());
+        let _ = self.file.flush();
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SetupCommand {
@@ -108,29 +140,51 @@ fn uninstall(_target_dir: Option<PathBuf>, _quiet: bool) -> Result<()> {
 #[cfg(windows)]
 fn install(target_dir: Option<PathBuf>, quiet: bool) -> Result<()> {
     ensure_elevated(&["--install"], target_dir.as_deref(), quiet)?;
+    let mut log = SetupLog::create()?;
+    let result = install_with_log(target_dir, quiet, &mut log);
+    if let Err(error) = result {
+        log.line(format!("ERROR: {error:#}"));
+        return Err(anyhow!("{error:#}\n日志文件: {}", log.path().display()));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn install_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupLog) -> Result<()> {
     ensure_payload_available()?;
 
     let target_dir = target_dir.unwrap_or_else(default_install_dir);
-    println!("Installing {APP_NAME} to {}", target_dir.display());
+    log.line(format!("Installing {APP_NAME} to {}", target_dir.display()));
     fs::create_dir_all(&target_dir)?;
+    log.line("Writing embedded payload files");
     write_payload(&target_dir)?;
+    log.line("Copying setup executable for uninstall");
     copy_self_for_uninstall(&target_dir)?;
+    log.line("Creating Start Menu entries");
     create_start_menu_entries(&target_dir)?;
-    write_uninstall_registry(&target_dir)?;
-    run_helper(
+    log.line("Writing uninstall registry entries");
+    write_uninstall_registry(&target_dir, log)?;
+    log.line("Installing ClearLine virtual microphone driver");
+    run_helper_logged(
         &target_dir,
         &["install-driver", "--package", "driver/package"],
+        log,
     )?;
-    run_helper(
+    log.line("Verifying installed ClearLine payload and virtual microphone");
+    run_helper_logged(
         &target_dir,
         &["verify-install", "--app", ".", "--require-device"],
+        log,
     )?;
 
-    println!("Installed {APP_NAME} with {DEVICE_NAME}.");
+    log.line(format!("Installed {APP_NAME} with {DEVICE_NAME}."));
     if !quiet {
         show_message(
             "ClearLine 安装完成",
-            "ClearLine 已安装完成。请在语音软件中选择 ClearLine Virtual Microphone。",
+            &format!(
+                "ClearLine 已安装完成。请在语音软件中选择 ClearLine Virtual Microphone。\n\n日志文件：{}",
+                log.path().display()
+            ),
         );
     }
     Ok(())
@@ -139,19 +193,36 @@ fn install(target_dir: Option<PathBuf>, quiet: bool) -> Result<()> {
 #[cfg(windows)]
 fn uninstall(target_dir: Option<PathBuf>, quiet: bool) -> Result<()> {
     ensure_elevated(&["--uninstall"], target_dir.as_deref(), quiet)?;
-    let target_dir = target_dir.unwrap_or_else(default_install_dir);
-    println!("Uninstalling {APP_NAME} from {}", target_dir.display());
+    let mut log = SetupLog::create()?;
+    let result = uninstall_with_log(target_dir, quiet, &mut log);
+    if let Err(error) = result {
+        log.line(format!("ERROR: {error:#}"));
+        return Err(anyhow!("{error:#}\n日志文件: {}", log.path().display()));
+    }
+    Ok(())
+}
 
-    let _ = run_helper(&target_dir, &["uninstall-driver"]);
+#[cfg(windows)]
+fn uninstall_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupLog) -> Result<()> {
+    let target_dir = target_dir.unwrap_or_else(default_install_dir);
+    log.line(format!(
+        "Uninstalling {APP_NAME} from {}",
+        target_dir.display()
+    ));
+
+    let _ = run_helper_logged(&target_dir, &["uninstall-driver"], log);
     let _ = remove_start_menu_entries();
-    let _ = delete_uninstall_registry();
+    let _ = delete_uninstall_registry(log);
     schedule_or_remove_install_dir(&target_dir)?;
 
-    println!("Uninstalled {APP_NAME}.");
+    log.line(format!("Uninstalled {APP_NAME}."));
     if !quiet {
         show_message(
             "ClearLine 卸载完成",
-            "ClearLine 已卸载。若安装目录仍短暂存在，系统会在卸载进程退出后自动清理。",
+            &format!(
+                "ClearLine 已卸载。若安装目录仍短暂存在，系统会在卸载进程退出后自动清理。\n\n日志文件：{}",
+                log.path().display()
+            ),
         );
     }
     Ok(())
@@ -227,7 +298,7 @@ fn copy_self_for_uninstall(target_dir: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn run_helper(target_dir: &Path, args: &[&str]) -> Result<()> {
+fn run_helper_logged(target_dir: &Path, args: &[&str], log: &mut SetupLog) -> Result<()> {
     let helper = target_dir.join(HELPER_RELATIVE_PATH.replace('/', "\\"));
     if !helper.is_file() {
         bail!("installer helper missing: {}", helper.display());
@@ -235,6 +306,7 @@ fn run_helper(target_dir: &Path, args: &[&str]) -> Result<()> {
 
     let mut command = Command::new(&helper);
     command.current_dir(target_dir);
+    let mut expanded_args = Vec::new();
     for arg in args {
         let expanded = match *arg {
             "driver/package" => target_dir
@@ -245,46 +317,68 @@ fn run_helper(target_dir: &Path, args: &[&str]) -> Result<()> {
             "." => target_dir.display().to_string(),
             other => other.to_string(),
         };
-        command.arg(expanded);
+        command.arg(&expanded);
+        expanded_args.push(expanded);
     }
+    log.line(format!(
+        "Running helper: {} {}",
+        helper.display(),
+        expanded_args.join(" ")
+    ));
     command.creation_flags(CREATE_NO_WINDOW);
-    let status = command.status()?;
-    if !status.success() {
-        bail!("{} failed with status {status}", helper.display());
+    let output = command.output()?;
+    log.line(format!("helper exit status: {}", output.status));
+    if !output.stdout.is_empty() {
+        log.line("helper stdout:");
+        log.line(String::from_utf8_lossy(&output.stdout));
+    }
+    if !output.stderr.is_empty() {
+        log.line("helper stderr:");
+        log.line(String::from_utf8_lossy(&output.stderr));
+    }
+    if !output.status.success() {
+        bail!("{} failed with status {}", helper.display(), output.status);
     }
     Ok(())
 }
 
 #[cfg(windows)]
-fn write_uninstall_registry(target_dir: &Path) -> Result<()> {
+fn write_uninstall_registry(target_dir: &Path, log: &mut SetupLog) -> Result<()> {
     let uninstall_exe = target_dir.join("installer").join(SETUP_EXE_NAME);
     let uninstall_string = format!("\"{}\" --uninstall", uninstall_exe.display());
     let quiet_uninstall_string = format!("\"{}\" --uninstall --quiet", uninstall_exe.display());
     let estimated_size_kb = (payload::PAYLOAD_TOTAL_BYTES / 1024).max(1).to_string();
 
-    reg_add("DisplayName", "REG_SZ", APP_NAME)?;
-    reg_add("DisplayVersion", "REG_SZ", VERSION)?;
-    reg_add("Publisher", "REG_SZ", "ClearLine")?;
+    reg_add("DisplayName", "REG_SZ", APP_NAME, log)?;
+    reg_add("DisplayVersion", "REG_SZ", VERSION, log)?;
+    reg_add("Publisher", "REG_SZ", "ClearLine", log)?;
     reg_add(
         "InstallLocation",
         "REG_SZ",
         &target_dir.display().to_string(),
+        log,
     )?;
     reg_add(
         "DisplayIcon",
         "REG_SZ",
         &target_dir.join("ClearLine.exe").display().to_string(),
+        log,
     )?;
-    reg_add("UninstallString", "REG_SZ", &uninstall_string)?;
-    reg_add("QuietUninstallString", "REG_SZ", &quiet_uninstall_string)?;
-    reg_add("EstimatedSize", "REG_DWORD", &estimated_size_kb)?;
-    reg_add("NoModify", "REG_DWORD", "1")?;
-    reg_add("NoRepair", "REG_DWORD", "1")?;
+    reg_add("UninstallString", "REG_SZ", &uninstall_string, log)?;
+    reg_add(
+        "QuietUninstallString",
+        "REG_SZ",
+        &quiet_uninstall_string,
+        log,
+    )?;
+    reg_add("EstimatedSize", "REG_DWORD", &estimated_size_kb, log)?;
+    reg_add("NoModify", "REG_DWORD", "1", log)?;
+    reg_add("NoRepair", "REG_DWORD", "1", log)?;
     Ok(())
 }
 
 #[cfg(windows)]
-fn reg_add(name: &str, value_type: &str, value: &str) -> Result<()> {
+fn reg_add(name: &str, value_type: &str, value: &str, log: &mut SetupLog) -> Result<()> {
     run_checked(
         "reg.exe",
         &[
@@ -298,12 +392,13 @@ fn reg_add(name: &str, value_type: &str, value: &str) -> Result<()> {
             value,
             "/f",
         ],
+        log,
     )
 }
 
 #[cfg(windows)]
-fn delete_uninstall_registry() -> Result<()> {
-    run_checked("reg.exe", &["delete", UNINSTALL_KEY, "/f"])
+fn delete_uninstall_registry(log: &mut SetupLog) -> Result<()> {
+    run_checked("reg.exe", &["delete", UNINSTALL_KEY, "/f"], log)
 }
 
 #[cfg(windows)]
@@ -368,11 +463,21 @@ fn schedule_or_remove_install_dir(target_dir: &Path) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn run_checked(program: &str, args: &[&str]) -> Result<()> {
+fn run_checked(program: &str, args: &[&str], log: &mut SetupLog) -> Result<()> {
+    log.line(format!("Running command: {program} {}", args.join(" ")));
     let mut command = Command::new(program);
     command.args(args);
     command.creation_flags(CREATE_NO_WINDOW);
     let output = command.output()?;
+    log.line(format!("command exit status: {}", output.status));
+    if !output.stdout.is_empty() {
+        log.line("command stdout:");
+        log.line(String::from_utf8_lossy(&output.stdout));
+    }
+    if !output.stderr.is_empty() {
+        log.line("command stderr:");
+        log.line(String::from_utf8_lossy(&output.stderr));
+    }
     if output.status.success() {
         return Ok(());
     }
@@ -388,6 +493,20 @@ fn run_checked(program: &str, args: &[&str]) -> Result<()> {
 fn default_install_dir() -> PathBuf {
     PathBuf::from(env::var_os("ProgramFiles").unwrap_or_else(|| "C:\\Program Files".into()))
         .join("ClearLine")
+}
+
+#[cfg(windows)]
+fn setup_log_path() -> Result<PathBuf> {
+    let program_data =
+        env::var_os("ProgramData").ok_or_else(|| anyhow!("ProgramData is not set"))?;
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|err| anyhow!("system time before unix epoch: {err}"))?
+        .as_secs();
+    Ok(PathBuf::from(program_data)
+        .join("ClearLine")
+        .join("logs")
+        .join(format!("ClearLineSetup-{timestamp}.log")))
 }
 
 #[cfg(windows)]

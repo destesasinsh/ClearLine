@@ -191,6 +191,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\clearline-installer\script
 
 该验证会输出文件大小、SHA256、版本信息和 Authenticode 签名状态。开发构建未签名时会显示签名警告，但不会阻止本地测试。
 
+安装和卸载过程中会写日志到：
+
+```text
+%ProgramData%\ClearLine\logs\ClearLineSetup-*.log
+```
+
+日志会记录安装步骤、注册表操作、驱动 helper 的 stdout/stderr，便于定位驱动安装或设备创建失败。
+
 安装器运行完成后，可以验证已安装状态：
 
 ```powershell
