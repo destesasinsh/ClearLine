@@ -184,8 +184,11 @@ $installChecks = @(
     "[Text.Encoding]::Unicode.GetBytes",
     "`$HardwareId +",
     "Remove-ExistingClearLineDevices",
+    "Stop-ClearLineDriverService",
     "Remove-ExistingClearLineDriverPackages",
     "pnputil /remove-device",
+    "sc.exe stop",
+    "clearline_componentizedaudiosample",
     "pnputil /delete-driver",
     "exit code 259",
     "UpdateDriverForPlugAndPlayDevices failed"

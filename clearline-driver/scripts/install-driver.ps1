@@ -42,6 +42,59 @@ function Remove-ExistingClearLineDevices {
     }
 }
 
+function Get-ClearLineDriverServiceState {
+    param([string]$ServiceName = "clearline_componentizedaudiosample")
+
+    $output = @(& sc.exe query $ServiceName 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        return $null
+    }
+
+    $text = $output | Out-String
+    if ($text -match "STATE\s+:\s+\d+\s+([A-Z_]+)") {
+        return $Matches[1]
+    }
+
+    return "<unknown>"
+}
+
+function Stop-ClearLineDriverService {
+    param([string]$ServiceName = "clearline_componentizedaudiosample")
+
+    $state = Get-ClearLineDriverServiceState -ServiceName $ServiceName
+    if (-not $state) {
+        Write-Host "ClearLine kernel driver service is not installed yet: $ServiceName"
+        return
+    }
+    if ($state -eq "STOPPED") {
+        Write-Host "ClearLine kernel driver service is already stopped: $ServiceName"
+        return
+    }
+
+    Write-Host "Stopping ClearLine kernel driver service before reinstall: $ServiceName (state=$state)"
+    & sc.exe stop $ServiceName | Out-Host
+    $stopExitCode = $LASTEXITCODE
+    if ($stopExitCode -ne 0) {
+        Write-Host "sc.exe stop returned exit code $stopExitCode; polling service state before deciding whether this is fatal."
+    }
+
+    for ($attempt = 1; $attempt -le 20; $attempt++) {
+        Start-Sleep -Milliseconds 500
+        $state = Get-ClearLineDriverServiceState -ServiceName $ServiceName
+        if (-not $state) {
+            Write-Host "ClearLine kernel driver service disappeared after stop request."
+            return
+        }
+        if ($state -eq "STOPPED") {
+            Write-Host "ClearLine kernel driver service stopped."
+            return
+        }
+        Write-Host "Waiting for ClearLine kernel driver service to stop... state=$state attempt=$attempt"
+    }
+
+    throw "ClearLine kernel driver service did not stop. Reboot Windows, then rerun prepare-test-machine.ps1 -Action install."
+}
+
 function Remove-ExistingClearLineDriverPackages {
     param([string]$HardwareId)
 
@@ -142,6 +195,7 @@ $inf = Join-Path $package "ClearLineVirtualAudio.inf"
 if (-not (Test-Path -LiteralPath $inf)) { throw "ClearLineVirtualAudio.inf not found in package: $package" }
 
 Remove-ExistingClearLineDevices
+Stop-ClearLineDriverService
 Remove-ExistingClearLineDriverPackages -HardwareId $HardwareId
 
 Write-Host "Adding driver package to Driver Store..."
