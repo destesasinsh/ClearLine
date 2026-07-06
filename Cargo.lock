@@ -393,6 +393,7 @@ name = "clearline-setup"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "embed-manifest",
  "windows-sys 0.61.2",
 ]
 
@@ -890,6 +891,12 @@ checksum = "cd4ec073c9898516584d8c6cfdcee95b530b3d941cd5031ef4050aa36812308b"
 dependencies = [
  "bytemuck",
 ]
+
+[[package]]
+name = "embed-manifest"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94cdc65b1cf9e871453ce2f86f5aaec24ff2eaa36a1fa3e02e441dddc3613b99"
 
 [[package]]
 name = "enum-ordinalize"

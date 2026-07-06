@@ -91,3 +91,18 @@
 - [ ] Run `verify-installed-clearline.ps1`.
 - [ ] Uninstall via Windows Apps or `ClearLineSetup.exe --uninstall`.
 - [ ] Run `verify-uninstalled-clearline.ps1`.
+
+### Task 8: Administrator manifest and GUI subsystem verification
+
+**Files:**
+- Create: `clearline-setup/ClearLineSetup.exe.manifest`
+- Modify: `clearline-setup/Cargo.toml`
+- Modify: `clearline-setup/build.rs`
+- Modify: `clearline-installer/scripts/verify-installer-artifact.ps1`
+- Modify: `tests/test-installer-layout.ps1`
+
+- [x] Embed a Windows application manifest with `requestedExecutionLevel level="requireAdministrator"`.
+- [x] Keep release installer as Windows GUI subsystem so no console window opens.
+- [x] Verify generated `ClearLineSetup.exe` has PE `Subsystem: 2`.
+- [x] Verify generated `ClearLineSetup.exe` contains `requireAdministrator`.
+- [x] Run full build/test/check verification after manifest embedding.

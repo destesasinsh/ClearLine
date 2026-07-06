@@ -8,6 +8,12 @@ struct PayloadSpec {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=ClearLineSetup.exe.manifest");
+    if env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        embed_manifest::embed_manifest_file("ClearLineSetup.exe.manifest")
+            .expect("embed ClearLineSetup.exe.manifest");
+    }
+
     println!("cargo:rerun-if-env-changed=CLEARLINE_SETUP_STRICT_PAYLOAD");
     println!("cargo:rerun-if-env-changed=CLEARLINE_INSTALLER_HELPER_EXE");
 

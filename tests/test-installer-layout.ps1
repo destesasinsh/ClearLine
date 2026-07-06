@@ -50,9 +50,10 @@ $HelperMain = Join-Path $HelperRoot "src\main.rs"
 $SetupCargo = Join-Path $SetupRoot "Cargo.toml"
 $SetupBuild = Join-Path $SetupRoot "build.rs"
 $SetupMain = Join-Path $SetupRoot "src\main.rs"
+$SetupManifest = Join-Path $SetupRoot "ClearLineSetup.exe.manifest"
 
 Assert-FileMissing -Path $LegacyIssPath
-foreach ($path in @($BuildScript, $ArtifactVerifier, $InstalledVerifier, $UninstalledVerifier, $HelperCargo, $HelperMain, $SetupCargo, $SetupBuild, $SetupMain)) {
+foreach ($path in @($BuildScript, $ArtifactVerifier, $InstalledVerifier, $UninstalledVerifier, $HelperCargo, $HelperMain, $SetupCargo, $SetupBuild, $SetupMain, $SetupManifest)) {
     Assert-FileExists -Path $path
 }
 
@@ -74,6 +75,8 @@ foreach ($marker in @("ISCC.exe", "Inno Setup", "winget install --id JRSoftware.
 
 $setupBuildText = Get-Content -LiteralPath $SetupBuild -Raw
 foreach ($marker in @(
+    "embed_manifest_file",
+    "ClearLineSetup.exe.manifest",
     "include_bytes!",
     "ClearLine.exe",
     "dist",
@@ -83,6 +86,17 @@ foreach ($marker in @(
     "CLEARLINE_SETUP_STRICT_PAYLOAD"
 )) {
     Assert-Contains -Text $setupBuildText -Marker $marker -Label "clearline-setup build.rs"
+}
+
+
+$setupManifestText = Get-Content -LiteralPath $SetupManifest -Raw
+foreach ($marker in @(
+    "requestedExecutionLevel",
+    "requireAdministrator",
+    "ClearLineSetup.exe",
+    "ClearLine"
+)) {
+    Assert-Contains -Text $setupManifestText -Marker $marker -Label "ClearLineSetup.exe.manifest"
 }
 
 $setupMainText = Get-Content -LiteralPath $SetupMain -Raw
@@ -111,7 +125,9 @@ foreach ($marker in @(
     "Get-FileHash",
     "Get-AuthenticodeSignature",
     "Length",
-    "SHA256"
+    "SHA256",
+    "Subsystem",
+    "requireAdministrator"
 )) {
     Assert-Contains -Text $artifactVerifierText -Marker $marker -Label "verify-installer-artifact.ps1"
 }
