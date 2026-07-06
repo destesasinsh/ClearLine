@@ -29,6 +29,19 @@ function Assert-Admin {
     exit $proc.ExitCode
 }
 
+
+function Remove-ExistingClearLineDevices {
+    Write-Host "Removing existing ClearLine root devices before reinstall..."
+    $devices = Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object {
+        $_.InstanceId -like "ROOT\CLEARLINEVIRTUALAUDIO*" -or
+        $_.FriendlyName -like "*ClearLine Virtual Microphone*"
+    }
+    foreach ($device in $devices) {
+        Write-Host "Removing existing device: $($device.InstanceId)"
+        & pnputil /remove-device $device.InstanceId /subtree /force | Out-Host
+    }
+}
+
 function Register-RootDevice {
     param([string]$HardwareId, [string]$Description)
 
@@ -58,7 +71,7 @@ public static class ClearLineSetupApi
     [DllImport("setupapi.dll", SetLastError=true, CharSet=CharSet.Unicode)]
     public static extern bool SetupDiCreateDeviceInfo(IntPtr DeviceInfoSet, string DeviceName, ref Guid ClassGuid, string DeviceDescription, IntPtr hwndParent, UInt32 CreationFlags, ref SP_DEVINFO_DATA DeviceInfoData);
 
-    [DllImport("setupapi.dll", SetLastError=true)]
+    [DllImport("setupapi.dll", EntryPoint="SetupDiSetDeviceRegistryPropertyW", SetLastError=true, CharSet=CharSet.Unicode)]
     public static extern bool SetupDiSetDeviceRegistryProperty(IntPtr DeviceInfoSet, ref SP_DEVINFO_DATA DeviceInfoData, UInt32 Property, byte[] PropertyBuffer, UInt32 PropertyBufferSize);
 
     [DllImport("setupapi.dll", SetLastError=true)]
@@ -106,12 +119,16 @@ Write-Host "Adding driver package to Driver Store..."
 & pnputil /add-driver $inf /install
 if ($LASTEXITCODE -ne 0) { throw "pnputil /add-driver failed with exit code $LASTEXITCODE" }
 
-Write-Host "Creating root-enumerated ClearLine virtual audio device if needed..."
+Remove-ExistingClearLineDevices
+Write-Host "Creating root-enumerated ClearLine virtual audio device..."
 Register-RootDevice -HardwareId $HardwareId -Description "ClearLine Virtual Microphone"
 
 Write-Host "Binding driver to $HardwareId..."
 $rebootRequired = $false
-[void][ClearLineSetupApi]::UpdateDriverForPlugAndPlayDevices([IntPtr]::Zero, $HardwareId, (Resolve-Path -LiteralPath $inf).Path, 0, [ref]$rebootRequired)
+$updated = [ClearLineSetupApi]::UpdateDriverForPlugAndPlayDevices([IntPtr]::Zero, $HardwareId, (Resolve-Path -LiteralPath $inf).Path, 0, [ref]$rebootRequired)
+if (-not $updated) {
+    throw "UpdateDriverForPlugAndPlayDevices failed: $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+}
 & pnputil /scan-devices | Out-Host
 
 Write-Host "Installed ClearLine virtual audio driver. Reboot required: $rebootRequired"

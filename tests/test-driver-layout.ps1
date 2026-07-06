@@ -23,6 +23,7 @@ $required = @(
     "clearline-driver\scripts\prepare-test-machine.ps1",
     "clearline-driver\scripts\uninstall-driver.ps1",
     "clearline-driver\scripts\check-device.ps1",
+    "clearline-core\examples\list_devices.rs",
     "docs\driver.md"
 )
 
@@ -49,6 +50,23 @@ $checks = @(
 foreach ($needle in $checks) {
     if ($inf -notlike "*$needle*") {
         Write-Host "ClearLineVirtualAudio.inf is missing marker: $needle"
+        exit 1
+    }
+}
+
+$installScriptPath = Join-Path $Root "clearline-driver\scripts\install-driver.ps1"
+$installScript = Get-Content -LiteralPath $installScriptPath -Raw
+$installChecks = @(
+    "EntryPoint=`"SetupDiSetDeviceRegistryPropertyW`"",
+    "[Text.Encoding]::Unicode.GetBytes",
+    "`$HardwareId +",
+    "Remove-ExistingClearLineDevices",
+    "pnputil /remove-device",
+    "UpdateDriverForPlugAndPlayDevices failed"
+)
+foreach ($needle in $installChecks) {
+    if (-not $installScript.Contains($needle)) {
+        Write-Host "install-driver.ps1 is missing install safety marker: $needle"
         exit 1
     }
 }
