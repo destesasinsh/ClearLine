@@ -1,6 +1,6 @@
 # ClearLine self-contained installer
 
-This directory contains build and verification scripts for the native Rust ClearLine installer. The generated installer is a single self-contained `ClearLineSetup.exe` and does not require users to install any external setup runtime. Double-clicking `ClearLineSetup.exe` shows a native install flow where users can keep the default path or choose another install directory.
+This directory contains build and verification scripts for the native Rust ClearLine installer. The generated installer is a single self-contained `ClearLineSetup.exe` and does not require users to install any external setup runtime. Double-clicking `ClearLineSetup.exe` shows a native MSI-style install wizard where users can keep the default path or choose another install directory, then choose whether ClearLine should start with Windows.
 
 The installer embeds:
 
@@ -20,7 +20,7 @@ Current backend: `vb-cable`.
 - User applications should select `CABLE Output` as the microphone.
 - Setup saves the current Windows default render/capture endpoints before VB-CABLE installation and restores them afterwards so Windows does not silently leave VB-CABLE as the default speaker or microphone.
 
-At install time, `ClearLineSetup.exe` elevates with UAC when needed, extracts the embedded payload to the selected install directory, registers uninstall information, creates Start Menu entries for `ClearLine` and `卸载 ClearLine`, writes a double-clickable `installer\ClearLineUninstall.exe`, extracts the official VB-CABLE zip without modifying its `.inf`, `.sys`, or `.cat` files, and calls the native helper to create/bind one `VBAudioVACWDM` root-enumerated VB-CABLE device when `CABLE Input` / `CABLE Output` are not already present.
+At install time, `ClearLineSetup.exe` asks for the install directory and startup preference, elevates with UAC when needed, extracts the embedded payload to the selected install directory, registers uninstall information, creates Start Menu entries for `ClearLine` and `卸载 ClearLine`, writes a double-clickable `installer\ClearLineUninstall.exe`, extracts the official VB-CABLE zip without modifying its `.inf`, `.sys`, or `.cat` files, writes/removes the current-user `HKCU\...\Run\ClearLine` startup entry according to the user's choice, and calls the native helper to create/bind one `VBAudioVACWDM` root-enumerated VB-CABLE device when `CABLE Input` / `CABLE Output` are not already present.
 
 The single-device rule applies to the root-enumerated VB-CABLE driver devnode. Windows still exposes render/capture `AudioEndpoint` entries for that one devnode; those `SWD\MMDEVAPI` endpoints are expected and are not additional ClearLine-created root devices.
 

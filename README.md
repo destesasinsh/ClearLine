@@ -28,9 +28,12 @@ ClearLine 是一个 Windows-only 的通用麦克风降噪工具。
 - 状态页会显示回音消除后端、系统播放参考音频电平、参考缓冲量、参考缺帧和丢弃计数。
 - UI 会显示版本号、debug/release 构建类型和 Git commit，方便区分测试 exe。
 - 本地设置会保存到 `%APPDATA%\ClearLine\settings.json`：输入设备、是否启用降噪、强度、抗风噪、回音消除和开机自启动开关会在下次启动时恢复；旧版低延迟模式设置会自动迁移到高质量模式。
-- 设备页提供“设为默认麦克风”和“打开声音设置”按钮；ClearLine 只在用户点击时把 `CABLE Output` 设为默认录音/通信录音设备，不在安装时自动改默认设备。
-- 关闭窗口不会退出程序；窗口会隐藏到系统托盘，双击托盘图标可以恢复。
-- 关闭降噪后仍会保持真实麦克风到 VB-CABLE 的直通输出；运行中切换真实麦克风、降噪强度、抗风噪、回音消除会自动重启音频管线并实时生效。
+- 设备页提供“打开声音设置”按钮，引导用户在 Windows 或各语音软件中手动选择 `CABLE Output`；ClearLine 不再尝试自动修改默认麦克风。
+- 软件打开后会自动接入当前麦克风并输出到 VB-CABLE；顶部“降噪：开启/关闭”只控制算法是否启用，关闭降噪时仍保持真实麦克风到 VB-CABLE 的直通输出。
+- 只有开启降噪时，抗风噪增强和回音消除才会进入实际音频链路。
+- 顶部常驻“开机自启动”和“退出程序”按钮；开机自启动写注册表在后台线程完成，避免卡住 UI。
+- 关闭窗口不会退出程序；窗口会隐藏到系统托盘，双击托盘图标可以恢复，右键托盘图标可快速切换降噪、开机自启动、抗风噪、回音消除或退出程序。
+- 运行中切换真实麦克风、降噪开关、降噪强度、抗风噪、回音消除会自动重启音频管线并实时生效。
 - 非 Windows 主机只保证开发期可编译；设备枚举返回空列表。
 
 当前不实现：
@@ -155,7 +158,7 @@ target/release/clearline-app.exe
 
 删除该文件可恢复默认选择。
 
-设置默认录音设备：在 ClearLine 的设备页点击“设为默认麦克风”可一键把 `CABLE Output` 设为 Windows 默认录音/通信录音设备；也可以点击“打开声音设置”后手动选择，或在 Discord、微信、QQ、浏览器会议、游戏语音等软件中直接选择 `CABLE Output`。
+设置录音设备：在 ClearLine 的设备页点击“打开声音设置”后手动把 `CABLE Output` 设为 Windows 默认录音设备，或在 Discord、微信、QQ、浏览器会议、游戏语音等软件中直接选择 `CABLE Output`。
 
 当前也可以复制为更面向用户的文件名：
 
@@ -169,7 +172,8 @@ ClearLine 的安装器项目位于 `clearline-setup/` 和 `clearline-installer/`
 
 普通用户安装体验：
 
-- 双击 `ClearLineSetup.exe` 会显示安装界面，用户可以使用默认路径或选择其他安装路径。
+- 双击 `ClearLineSetup.exe` 会显示类似 MSI 的原生安装向导，用户可以使用默认路径或选择其他安装路径。
+- 安装界面会询问是否启用开机自启动；启用后 ClearLine 登录时以 `--minimized` 方式启动并进入托盘。
 - 安装器会触发 UAC，因为需要安装/绑定 VB-CABLE 驱动。
 - 安装完成后，开始菜单会有 `ClearLine` 和 `卸载 ClearLine` 两个入口。
 - 安装目录的 `installer\ClearLineUninstall.exe` 是可双击卸载程序；Windows “应用和功能”也会显示 ClearLine 的卸载入口。
@@ -181,7 +185,7 @@ ClearLine 的安装器项目位于 `clearline-setup/` 和 `clearline-installer/`
 - VB-CABLE is donationware and users may support/license it through VB-Audio.
 - ClearLine 输出到 VB-CABLE 播放端点。官方基础版 VB-CABLE 在不同版本中可能显示为 `CABLE Input` 或 `CABLE In 16 Ch`。
 - Discord、微信、QQ、浏览器会议、游戏语音等用户软件请选择录音设备 `CABLE Output`。
-- 安装器会在安装 VB-CABLE 前保存当前默认播放/录音设备，安装后恢复它们，避免 Windows 自动把默认播放或录音设备切到 VB-CABLE。只有用户在 ClearLine UI 中点击“设为默认麦克风”时才会主动设置 `CABLE Output`。
+- 安装器会在安装 VB-CABLE 前保存当前默认播放/录音设备，安装后恢复它们，避免 Windows 自动把默认播放或录音设备切到 VB-CABLE。ClearLine 不会自动设置默认麦克风；需要用户在 Windows 或语音软件中手动选择 `CABLE Output`。
 
 说明：这里的“只创建一个设备”指只创建一个 root-enumerated VB-CABLE 驱动设备实例，硬件 ID 为 `VBAudioVACWDM`。Windows 音频栈仍会为同一个驱动实例自动显示播放端点和录音端点；这些 `AudioEndpoint` / `SWD\MMDEVAPI` 条目不是 ClearLine 额外创建的 root 驱动设备。
 
@@ -287,4 +291,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-authenticode
 3. 实测抗风噪增强的听感，并根据强风噪/喷麦样本微调高通截止频率、冲击阈值和 limiter 曲线。
 4. 根据延迟与缓冲诊断的实测结果，调整缓冲容量、预缓冲和高质量模式帧策略。
 5. 补充 44.1kHz 真实设备测试；当前没有对应设备，先保留为后续兼容性验证项。
-6. 封装 Windows 默认录音设备设置接口，避免在 UI 层写死 Windows API。
+6. 补充安装后首次运行引导，帮助普通用户理解如何在 Windows 或语音软件中选择 `CABLE Output`。

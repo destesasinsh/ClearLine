@@ -35,6 +35,12 @@ const UNINSTALL_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uni
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InstallOptions {
+    target_dir: PathBuf,
+    start_on_login: bool,
+}
+
 #[cfg(windows)]
 struct SetupLog {
     path: PathBuf,
@@ -70,6 +76,7 @@ enum SetupCommand {
     Install {
         target_dir: Option<PathBuf>,
         quiet: bool,
+        start_on_login: Option<bool>,
     },
     Uninstall {
         target_dir: Option<PathBuf>,
@@ -99,7 +106,11 @@ fn run() -> Result<()> {
     let current_exe = env::current_exe().unwrap_or_else(|_| PathBuf::from(SETUP_EXE_NAME));
     let command = parse_args_for_exe(&current_exe, env::args().skip(1))?;
     match command {
-        SetupCommand::Install { target_dir, quiet } => install(target_dir, quiet),
+        SetupCommand::Install {
+            target_dir,
+            quiet,
+            start_on_login,
+        } => install(target_dir, quiet, start_on_login),
         SetupCommand::Uninstall {
             target_dir,
             quiet,
@@ -121,6 +132,7 @@ fn parse_args_for_exe(exe: &Path, args: impl IntoIterator<Item = String>) -> Res
     let mut cleanup_dir = None;
     let mut quiet = false;
     let mut remove_vb_cable = None;
+    let mut start_on_login = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -135,6 +147,8 @@ fn parse_args_for_exe(exe: &Path, args: impl IntoIterator<Item = String>) -> Res
             }
             "--target" => target_dir = Some(PathBuf::from(expect_value(&mut args, "--target")?)),
             "--quiet" => quiet = true,
+            "--start-on-login" => start_on_login = Some(true),
+            "--no-start-on-login" => start_on_login = Some(false),
             "--remove-vb-cable" => remove_vb_cable = Some(true),
             "--keep-vb-cable" => remove_vb_cable = Some(false),
             "--help" | "-h" | "/?" => return Ok(SetupCommand::Help),
@@ -143,7 +157,11 @@ fn parse_args_for_exe(exe: &Path, args: impl IntoIterator<Item = String>) -> Res
     }
 
     match mode {
-        "install" => Ok(SetupCommand::Install { target_dir, quiet }),
+        "install" => Ok(SetupCommand::Install {
+            target_dir,
+            quiet,
+            start_on_login,
+        }),
         "uninstall" => Ok(SetupCommand::Uninstall {
             target_dir,
             quiet,
@@ -165,7 +183,7 @@ fn expect_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<S
 }
 
 fn usage() -> &'static str {
-    "usage:\n  ClearLineSetup.exe [--install] [--target <dir>] [--quiet]\n  ClearLineSetup.exe --uninstall [--target <dir>] [--quiet] [--remove-vb-cable|--keep-vb-cable]\n  ClearLineUninstall.exe\n\n双击 ClearLineSetup.exe 会显示安装界面并选择安装路径。"
+    "usage:\n  ClearLineSetup.exe [--install] [--target <dir>] [--quiet] [--start-on-login|--no-start-on-login]\n  ClearLineSetup.exe --uninstall [--target <dir>] [--quiet] [--remove-vb-cable|--keep-vb-cable]\n  ClearLineUninstall.exe\n\n双击 ClearLineSetup.exe 会显示安装界面、选择安装路径和开机自启动。"
 }
 
 fn default_mode_for_exe(exe: &Path) -> &'static str {
@@ -182,7 +200,11 @@ fn needs_interactive_install_dir(target_dir: Option<&Path>, quiet: bool) -> bool
 }
 
 #[cfg(not(windows))]
-fn install(_target_dir: Option<PathBuf>, _quiet: bool) -> Result<()> {
+fn install(
+    _target_dir: Option<PathBuf>,
+    _quiet: bool,
+    _start_on_login: Option<bool>,
+) -> Result<()> {
     bail!("ClearLineSetup.exe is only supported on Windows")
 }
 
@@ -201,14 +223,20 @@ fn cleanup_install_dir(_target_dir: PathBuf, _quiet: bool) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn install(target_dir: Option<PathBuf>, quiet: bool) -> Result<()> {
-    let target_dir = resolve_install_target_dir(target_dir, quiet)?;
-    let Some(target_dir) = target_dir else {
+fn install(target_dir: Option<PathBuf>, quiet: bool, start_on_login: Option<bool>) -> Result<()> {
+    let Some(options) = resolve_install_options(target_dir, quiet, start_on_login)? else {
         return Ok(());
     };
-    ensure_elevated(&["--install"], Some(target_dir.as_path()), quiet)?;
+    let mut args = elevation_args(&["--install"], Some(options.target_dir.as_path()), quiet);
+    append_start_on_login_choice_args(&mut args, Some(options.start_on_login));
+    ensure_elevated_args(args)?;
     let mut log = SetupLog::create()?;
-    let result = install_with_log(Some(target_dir), quiet, &mut log);
+    let result = install_with_log(
+        Some(options.target_dir),
+        quiet,
+        options.start_on_login,
+        &mut log,
+    );
     if let Err(error) = result {
         log.line(format!("ERROR: {error:#}"));
         return Err(anyhow!("{error:#}\n日志文件: {}", log.path().display()));
@@ -217,7 +245,12 @@ fn install(target_dir: Option<PathBuf>, quiet: bool) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn install_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupLog) -> Result<()> {
+fn install_with_log(
+    target_dir: Option<PathBuf>,
+    quiet: bool,
+    start_on_login: bool,
+    log: &mut SetupLog,
+) -> Result<()> {
     ensure_payload_available()?;
 
     let target_dir = target_dir.unwrap_or_else(default_install_dir);
@@ -238,6 +271,10 @@ fn install_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupLog
         default_audio_snapshot.as_deref(),
         log,
     );
+    log.line(format!(
+        "Configuring per-user startup: start_on_login={start_on_login}"
+    ));
+    set_installed_app_startup(&target_dir, start_on_login, log)?;
     log.line("Verifying installed ClearLine payload and VB-CABLE endpoints");
     run_helper_logged(
         &target_dir,
@@ -261,11 +298,23 @@ fn install_with_log(target_dir: Option<PathBuf>, quiet: bool, log: &mut SetupLog
 }
 
 #[cfg(windows)]
-fn resolve_install_target_dir(target_dir: Option<PathBuf>, quiet: bool) -> Result<Option<PathBuf>> {
-    if needs_interactive_install_dir(target_dir.as_deref(), quiet) {
-        return select_install_dir_interactively(&default_install_dir());
+fn resolve_install_options(
+    target_dir: Option<PathBuf>,
+    quiet: bool,
+    start_on_login: Option<bool>,
+) -> Result<Option<InstallOptions>> {
+    if needs_interactive_install_dir(target_dir.as_deref(), quiet)
+        || (!quiet && start_on_login.is_none())
+    {
+        let default_dir = default_install_dir();
+        let wizard_dir = target_dir.as_deref().unwrap_or(default_dir.as_path());
+        return show_msi_style_install_wizard(wizard_dir, start_on_login.unwrap_or(false));
     }
-    Ok(Some(target_dir.unwrap_or_else(default_install_dir)))
+
+    Ok(Some(InstallOptions {
+        target_dir: target_dir.unwrap_or_else(default_install_dir),
+        start_on_login: start_on_login.unwrap_or(false),
+    }))
 }
 
 #[cfg(windows)]
@@ -328,11 +377,6 @@ fn uninstall_with_log(
 }
 
 #[cfg(windows)]
-fn ensure_elevated(base_args: &[&str], target_dir: Option<&Path>, quiet: bool) -> Result<()> {
-    ensure_elevated_args(elevation_args(base_args, target_dir, quiet))
-}
-
-#[cfg(windows)]
 fn ensure_elevated_args(args: Vec<String>) -> Result<()> {
     if is_user_admin() {
         return Ok(());
@@ -366,6 +410,35 @@ fn append_uninstall_choice_args(args: &mut Vec<String>, remove_vb_cable: Option<
         Some(false) => args.push("--keep-vb-cable".to_owned()),
         None => {}
     }
+}
+
+#[cfg(windows)]
+fn append_start_on_login_choice_args(args: &mut Vec<String>, start_on_login: Option<bool>) {
+    match start_on_login {
+        Some(true) => args.push("--start-on-login".to_owned()),
+        Some(false) => args.push("--no-start-on-login".to_owned()),
+        None => {}
+    }
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+fn resolve_start_on_login_choice(start_on_login: Option<bool>, quiet: bool) -> Result<bool> {
+    if let Some(start_on_login) = start_on_login {
+        return Ok(start_on_login);
+    }
+    if quiet {
+        return Ok(false);
+    }
+    select_start_on_login_interactively()
+}
+
+#[cfg(windows)]
+#[allow(dead_code)]
+fn select_start_on_login_interactively() -> Result<bool> {
+    show_msi_style_install_wizard(&default_install_dir(), false)?
+        .map(|options| options.start_on_login)
+        .ok_or_else(|| anyhow!("用户取消安装"))
 }
 
 #[cfg(windows)]
@@ -724,6 +797,56 @@ fn uninstall_registry_strings(target_dir: &Path) -> (String, String) {
 }
 
 #[cfg(windows)]
+fn set_installed_app_startup(target_dir: &Path, enabled: bool, log: &mut SetupLog) -> Result<()> {
+    let app_command = format!(
+        "\"{}\" --minimized",
+        target_dir.join("ClearLine.exe").display()
+    );
+    if enabled {
+        log.line(format!(
+            "Enabling ClearLine startup for current user: {app_command}"
+        ));
+        return run_checked(
+            "reg.exe",
+            &[
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "ClearLine",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &app_command,
+                "/f",
+            ],
+            log,
+        );
+    }
+
+    log.line("Disabling ClearLine startup for current user if present.");
+    let mut command = Command::new("reg.exe");
+    command.args([
+        "delete",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+        "/v",
+        "ClearLine",
+        "/f",
+    ]);
+    command.creation_flags(CREATE_NO_WINDOW);
+    let output = command.output()?;
+    log.line(format!("startup delete exit status: {}", output.status));
+    if !output.stdout.is_empty() {
+        log.line("startup delete stdout:");
+        log.line(String::from_utf8_lossy(&output.stdout));
+    }
+    if !output.stderr.is_empty() {
+        log.line("startup delete stderr:");
+        log.line(String::from_utf8_lossy(&output.stderr));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn reg_add(name: &str, value_type: &str, value: &str, log: &mut SetupLog) -> Result<()> {
     run_checked(
         "reg.exe",
@@ -955,16 +1078,368 @@ fn run_checked(program: &str, args: &[&str], log: &mut SetupLog) -> Result<()> {
 }
 
 #[cfg(windows)]
+#[allow(dead_code)]
 fn select_install_dir_interactively(default_dir: &Path) -> Result<Option<PathBuf>> {
-    let message = format!(
-        "选择安装路径\n\n默认安装路径：{}\n\n选择“是”：使用默认路径安装。\n选择“否”：选择其他安装路径。\n选择“取消”：退出安装。",
-        default_dir.display()
-    );
-    match show_yes_no_cancel("ClearLine 安装器", &message) {
-        Some(true) => Ok(Some(default_dir.to_path_buf())),
-        Some(false) => browse_install_dir(default_dir),
-        None => Ok(None),
+    show_msi_style_install_wizard(default_dir, false)
+        .map(|options| options.map(|options| options.target_dir))
+}
+
+#[cfg(windows)]
+const WIZARD_ID_PATH_EDIT: i32 = 2001;
+#[cfg(windows)]
+const WIZARD_ID_BROWSE: i32 = 2002;
+#[cfg(windows)]
+const WIZARD_ID_STARTUP: i32 = 2003;
+#[cfg(windows)]
+const WIZARD_ID_INSTALL: i32 = 2004;
+#[cfg(windows)]
+const WIZARD_ID_CANCEL: i32 = 2005;
+
+#[cfg(windows)]
+struct InstallWizardState {
+    result: Option<InstallOptions>,
+    default_start_on_login: bool,
+}
+
+#[cfg(windows)]
+fn show_msi_style_install_wizard(
+    default_dir: &Path,
+    default_start_on_login: bool,
+) -> Result<Option<InstallOptions>> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{COLOR_WINDOW, HBRUSH};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, LoadCursorW,
+        RegisterClassW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA,
+        IDC_ARROW, MSG, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_NCCREATE, WNDCLASSW, WS_CAPTION,
+        WS_SYSMENU, WS_VISIBLE,
+    };
+
+    unsafe extern "system" fn wizard_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match message {
+            WM_NCCREATE => {
+                let createstruct =
+                    lparam as *const windows_sys::Win32::UI::WindowsAndMessaging::CREATESTRUCTW;
+                let state = (*createstruct).lpCreateParams as *mut InstallWizardState;
+                windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
+                    hwnd,
+                    GWLP_USERDATA,
+                    state as isize,
+                );
+                DefWindowProcW(hwnd, message, wparam, lparam)
+            }
+            windows_sys::Win32::UI::WindowsAndMessaging::WM_CREATE => {
+                if let Some(state) = wizard_state(hwnd) {
+                    create_msi_style_wizard_controls(hwnd, state.default_start_on_login);
+                }
+                0
+            }
+            WM_COMMAND => {
+                let control_id = (wparam & 0xffff) as i32;
+                match control_id {
+                    WIZARD_ID_BROWSE => {
+                        let current_dir = get_dlg_item_text(hwnd, WIZARD_ID_PATH_EDIT);
+                        let current_dir = PathBuf::from(current_dir);
+                        if let Ok(Some(path)) = browse_install_dir(&current_dir) {
+                            set_dlg_item_text(
+                                hwnd,
+                                WIZARD_ID_PATH_EDIT,
+                                &path.display().to_string(),
+                            );
+                        }
+                        0
+                    }
+                    WIZARD_ID_INSTALL => {
+                        if let Some(state) = wizard_state(hwnd) {
+                            let target_dir =
+                                PathBuf::from(get_dlg_item_text(hwnd, WIZARD_ID_PATH_EDIT));
+                            let start_on_login = checkbox_checked(hwnd, WIZARD_ID_STARTUP);
+                            state.result = Some(InstallOptions {
+                                target_dir,
+                                start_on_login,
+                            });
+                        }
+                        windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+                        0
+                    }
+                    WIZARD_ID_CANCEL => {
+                        windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+                        0
+                    }
+                    _ => DefWindowProcW(hwnd, message, wparam, lparam),
+                }
+            }
+            WM_CLOSE => {
+                windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+                0
+            }
+            WM_DESTROY => {
+                windows_sys::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, message, wparam, lparam),
+        }
     }
+
+    let class_name = to_wide("ClearLineMsiStyleInstallWizard");
+    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+    let class = WNDCLASSW {
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wizard_proc),
+        hInstance: instance,
+        hCursor: unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
+        hbrBackground: (COLOR_WINDOW as isize + 1) as HBRUSH,
+        lpszClassName: class_name.as_ptr(),
+        ..Default::default()
+    };
+    unsafe {
+        RegisterClassW(&class);
+    }
+
+    let state = Box::new(InstallWizardState {
+        result: None,
+        default_start_on_login,
+    });
+    let state_ptr = Box::into_raw(state);
+    let title = to_wide("ClearLine 安装向导");
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            title.as_ptr(),
+            WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            680,
+            430,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            state_ptr.cast(),
+        )
+    };
+    if hwnd.is_null() {
+        unsafe {
+            drop(Box::from_raw(state_ptr));
+        }
+        bail!("CreateWindowExW failed while showing ClearLine installer wizard");
+    }
+
+    set_dlg_item_text(
+        hwnd,
+        WIZARD_ID_PATH_EDIT,
+        &default_dir.display().to_string(),
+    );
+
+    unsafe {
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        let state = Box::from_raw(state_ptr);
+        Ok(state.result)
+    }
+}
+
+#[cfg(windows)]
+unsafe fn wizard_state(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+) -> Option<&'static mut InstallWizardState> {
+    let state = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+        hwnd,
+        windows_sys::Win32::UI::WindowsAndMessaging::GWLP_USERDATA,
+    ) as *mut InstallWizardState;
+    state.as_mut()
+}
+
+#[cfg(windows)]
+fn create_msi_style_wizard_controls(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    default_start_on_login: bool,
+) {
+    use windows_sys::Win32::Foundation::{HWND, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{GetStockObject, DEFAULT_GUI_FONT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, SendMessageW, BM_SETCHECK, BS_AUTOCHECKBOX, BS_DEFPUSHBUTTON,
+        ES_AUTOHSCROLL, WM_SETFONT, WS_BORDER, WS_CHILD, WS_TABSTOP, WS_VISIBLE,
+    };
+
+    unsafe fn add_control(
+        hwnd: HWND,
+        class_name: &str,
+        text: &str,
+        style: u32,
+        id: i32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) -> HWND {
+        let class_name = to_wide(class_name);
+        let text = to_wide(text);
+        let control = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            text.as_ptr(),
+            style,
+            x,
+            y,
+            width,
+            height,
+            hwnd,
+            id as usize as _,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        let font = GetStockObject(DEFAULT_GUI_FONT) as WPARAM;
+        SendMessageW(control, WM_SETFONT, font, 1);
+        control
+    }
+
+    let static_style = WS_CHILD | WS_VISIBLE;
+    let button_style = WS_CHILD | WS_VISIBLE | WS_TABSTOP;
+
+    unsafe {
+        add_control(
+            hwnd,
+            "STATIC",
+            "ClearLine 安装向导",
+            static_style,
+            0,
+            24,
+            18,
+            600,
+            28,
+        );
+        add_control(
+            hwnd,
+            "STATIC",
+            "此向导将安装 ClearLine、DeepFilterNet 模型和 VB-CABLE 虚拟音频组件。",
+            static_style,
+            0,
+            24,
+            52,
+            610,
+            28,
+        );
+        add_control(
+            hwnd,
+            "STATIC",
+            "目标文件夹",
+            static_style,
+            0,
+            42,
+            112,
+            200,
+            22,
+        );
+        add_control(
+            hwnd,
+            "EDIT",
+            "",
+            WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            WIZARD_ID_PATH_EDIT,
+            42,
+            138,
+            470,
+            26,
+        );
+        add_control(
+            hwnd,
+            "BUTTON",
+            "浏览...",
+            button_style,
+            WIZARD_ID_BROWSE,
+            524,
+            137,
+            92,
+            28,
+        );
+        let checkbox = add_control(
+            hwnd,
+            "BUTTON",
+            "开机自启动（登录后最小化到系统托盘）",
+            button_style | BS_AUTOCHECKBOX as u32,
+            WIZARD_ID_STARTUP,
+            42,
+            188,
+            420,
+            26,
+        );
+        if default_start_on_login {
+            SendMessageW(checkbox, BM_SETCHECK, 1, 0);
+        }
+        add_control(
+            hwnd,
+            "STATIC",
+            "单击“安装”开始安装。安装驱动时 Windows 会显示 UAC 确认。",
+            static_style,
+            0,
+            42,
+            238,
+            560,
+            24,
+        );
+        add_control(
+            hwnd,
+            "BUTTON",
+            "安装",
+            button_style | BS_DEFPUSHBUTTON as u32,
+            WIZARD_ID_INSTALL,
+            420,
+            338,
+            92,
+            30,
+        );
+        add_control(
+            hwnd,
+            "BUTTON",
+            "取消",
+            button_style,
+            WIZARD_ID_CANCEL,
+            524,
+            338,
+            92,
+            30,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn get_dlg_item_text(hwnd: windows_sys::Win32::Foundation::HWND, id: i32) -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetDlgItemTextW;
+
+    let mut buffer = [0u16; 1024];
+    let len = unsafe { GetDlgItemTextW(hwnd, id, buffer.as_mut_ptr(), buffer.len() as i32) };
+    String::from_utf16_lossy(&buffer[..len as usize])
+}
+
+#[cfg(windows)]
+fn set_dlg_item_text(hwnd: windows_sys::Win32::Foundation::HWND, id: i32, text: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetDlgItem, SetWindowTextW};
+
+    let control = unsafe { GetDlgItem(hwnd, id) };
+    if !control.is_null() {
+        let text = to_wide(text);
+        unsafe {
+            SetWindowTextW(control, text.as_ptr());
+        }
+    }
+}
+
+#[cfg(windows)]
+fn checkbox_checked(hwnd: windows_sys::Win32::Foundation::HWND, id: i32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetDlgItem, SendMessageW, BM_GETCHECK};
+
+    let control = unsafe { GetDlgItem(hwnd, id) };
+    !control.is_null() && unsafe { SendMessageW(control, BM_GETCHECK, 0, 0) } == 1
 }
 
 #[cfg(windows)]
@@ -1213,7 +1688,8 @@ mod tests {
             parse(&[]).unwrap(),
             SetupCommand::Install {
                 target_dir: None,
-                quiet: false
+                quiet: false,
+                start_on_login: None
             }
         );
     }
@@ -1248,6 +1724,29 @@ mod tests {
     fn usage_mentions_gui_uninstaller() {
         assert!(usage().contains("ClearLineUninstall.exe"));
         assert!(usage().contains("选择安装路径"));
+        assert!(usage().contains("--start-on-login"));
+        assert!(usage().contains("--no-start-on-login"));
+    }
+
+    #[test]
+    fn install_startup_choice_is_supported_by_source() {
+        let source = include_str!("main.rs");
+
+        for marker in [
+            "start_on_login",
+            "--start-on-login",
+            "--no-start-on-login",
+            "select_start_on_login_interactively",
+            "show_msi_style_install_wizard",
+            "ClearLineMsiStyleInstallWizard",
+            "CreateWindowExW",
+            "目标文件夹",
+            "开机自启动（登录后最小化到系统托盘）",
+            "set_installed_app_startup",
+            "--minimized",
+        ] {
+            assert!(source.contains(marker), "setup source missing {marker}");
+        }
     }
 
     #[test]
@@ -1291,6 +1790,26 @@ mod tests {
                 target_dir: None,
                 quiet: false,
                 remove_vb_cable: Some(false)
+            }
+        );
+    }
+
+    #[test]
+    fn parses_install_startup_choices() {
+        assert_eq!(
+            parse(&["--install", "--start-on-login"]).unwrap(),
+            SetupCommand::Install {
+                target_dir: None,
+                quiet: false,
+                start_on_login: Some(true)
+            }
+        );
+        assert_eq!(
+            parse(&["--install", "--no-start-on-login"]).unwrap(),
+            SetupCommand::Install {
+                target_dir: None,
+                quiet: false,
+                start_on_login: Some(false)
             }
         );
     }

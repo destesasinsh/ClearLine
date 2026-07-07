@@ -7,7 +7,7 @@ mod windows_settings;
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{mpsc, Arc},
     time::Duration,
 };
 
@@ -86,6 +86,10 @@ struct ClearLineApp {
     pending_settings: Option<PersistedSettings>,
     settings_loaded: bool,
     tray: Option<tray::TrayController>,
+    tray_events: Option<mpsc::Receiver<tray::TrayEvent>>,
+    start_on_login_task: Option<mpsc::Receiver<(bool, Result<(), String>)>>,
+    pending_start_on_login_enabled: Option<bool>,
+    exit_requested: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,9 +235,13 @@ impl ClearLineApp {
             status_message,
             settings_loaded,
         );
-        app.tray = tray::TrayController::install(ctx.clone());
+        if let Some((tray, events)) = tray::TrayController::install(ctx.clone()) {
+            app.tray = Some(tray);
+            app.tray_events = Some(events);
+        }
         app.refresh_devices();
         app.start_on_login_enabled = windows_settings::is_start_on_login_enabled();
+        app.start_pipeline_if_ready();
         app
     }
 
@@ -263,6 +271,10 @@ impl ClearLineApp {
             pending_settings,
             settings_loaded,
             tray: None,
+            tray_events: None,
+            start_on_login_task: None,
+            pending_start_on_login_enabled: None,
+            exit_requested: false,
         }
     }
 
@@ -335,7 +347,12 @@ impl ClearLineApp {
         self.selected_output_device_id = self
             .output_devices
             .iter()
-            .find(|device| device.is_default())
+            .find(|device| is_vb_cable_render_device_name(device.name()))
+            .or_else(|| {
+                self.output_devices
+                    .iter()
+                    .find(|device| device.is_default())
+            })
             .or_else(|| self.output_devices.first())
             .map(|device| device.id().clone());
     }
@@ -443,12 +460,83 @@ impl ClearLineApp {
         }
     }
 
-    fn apply_runtime_change_if_running(&mut self) {
-        if !self.pipeline.state().is_running() {
+    fn effective_wind_noise_reduction_enabled(&self) -> bool {
+        self.noise_suppression_enabled && self.wind_noise_reduction_enabled
+    }
+
+    fn effective_echo_cancellation_enabled(&self) -> bool {
+        self.noise_suppression_enabled && self.echo_cancellation_enabled
+    }
+
+    fn start_pipeline_if_ready(&mut self) {
+        if self.pipeline.state().is_running() {
             return;
         }
-        self.pipeline.stop();
-        self.start_pipeline();
+        if self.selected_device_id.is_some() && self.selected_output_device_id.is_some() {
+            self.start_pipeline();
+        }
+    }
+
+    fn apply_runtime_change_if_running(&mut self) {
+        if self.pipeline.state().is_running() {
+            self.pipeline.stop();
+            self.start_pipeline();
+        } else {
+            self.start_pipeline_if_ready();
+        }
+    }
+
+    fn set_noise_suppression_enabled(&mut self, enabled: bool) {
+        if self.noise_suppression_enabled == enabled {
+            return;
+        }
+        self.noise_suppression_enabled = enabled;
+        self.save_settings_after_user_change();
+        self.apply_runtime_change_if_running();
+    }
+
+    fn set_wind_noise_reduction_enabled(&mut self, enabled: bool) {
+        if self.wind_noise_reduction_enabled == enabled {
+            return;
+        }
+        self.wind_noise_reduction_enabled = enabled;
+        self.save_settings_after_user_change();
+        self.apply_runtime_change_if_running();
+    }
+
+    fn set_echo_cancellation_enabled(&mut self, enabled: bool) {
+        if self.echo_cancellation_enabled == enabled {
+            return;
+        }
+        self.echo_cancellation_enabled = enabled;
+        self.save_settings_after_user_change();
+        self.apply_runtime_change_if_running();
+    }
+
+    fn begin_start_on_login_change(&mut self, enabled: bool) {
+        if self.pending_start_on_login_enabled.is_some() {
+            return;
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        self.pending_start_on_login_enabled = Some(enabled);
+        self.start_on_login_task = Some(receiver);
+        self.status_message = if enabled {
+            "正在开启开机自启动".to_owned()
+        } else {
+            "正在关闭开机自启动".to_owned()
+        };
+
+        std::thread::spawn(move || {
+            let result = windows_settings::set_start_on_login_enabled(enabled)
+                .map_err(|error| error.to_string());
+            let _ = sender.send((enabled, result));
+        });
+    }
+
+    fn request_exit(&mut self, ctx: &egui::Context) {
+        self.exit_requested = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     fn save_settings_after_user_change(&mut self) {
@@ -486,8 +574,8 @@ impl ClearLineApp {
         let model_status = packaged_deepfilter_model_status();
         let mut config = AudioPipelineConfig::new(device_id, output_device_id, mode)
             .with_suppression_strength(self.suppression_strength)
-            .with_wind_noise_reduction(self.wind_noise_reduction_enabled)
-            .with_echo_cancellation(self.echo_cancellation_enabled);
+            .with_wind_noise_reduction(self.effective_wind_noise_reduction_enabled())
+            .with_echo_cancellation(self.effective_echo_cancellation_enabled());
         if mode == SuppressorMode::HighQuality {
             if model_status != DeepFilterModelUiStatus::Valid {
                 let message = deepfilter_startup_warning(mode, &model_status)
@@ -526,12 +614,6 @@ impl ClearLineApp {
         }
     }
 
-    fn stop_pipeline(&mut self) {
-        self.pipeline.stop();
-        self.input_level = 0.0;
-        self.status_message = "已停止".to_owned();
-    }
-
     fn sync_pipeline_level(&mut self) {
         self.input_level = self.pipeline.input_level();
     }
@@ -539,9 +621,11 @@ impl ClearLineApp {
 
 impl eframe::App for ClearLineApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.handle_tray_events(ui.ctx());
+        self.poll_start_on_login_task();
         self.handle_close_to_tray(ui.ctx());
         self.sync_pipeline_level();
-        if self.pipeline.state().is_running() {
+        if self.pipeline.state().is_running() || self.start_on_login_task.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
 
@@ -564,7 +648,80 @@ impl eframe::App for ClearLineApp {
 }
 
 impl ClearLineApp {
+    fn handle_tray_events(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        if let Some(receiver) = self.tray_events.as_ref() {
+            while let Ok(event) = receiver.try_recv() {
+                events.push(event);
+            }
+        }
+
+        for event in events {
+            match event {
+                tray::TrayEvent::ShowWindow => self.show_window(ctx),
+                tray::TrayEvent::ToggleNoiseSuppression => {
+                    self.set_noise_suppression_enabled(!self.noise_suppression_enabled);
+                }
+                tray::TrayEvent::ToggleStartOnLogin => {
+                    if self.pending_start_on_login_enabled.is_none() {
+                        self.begin_start_on_login_change(!self.start_on_login_enabled);
+                    }
+                }
+                tray::TrayEvent::ToggleWindNoiseReduction => {
+                    self.set_wind_noise_reduction_enabled(!self.wind_noise_reduction_enabled);
+                }
+                tray::TrayEvent::ToggleEchoCancellation => {
+                    self.set_echo_cancellation_enabled(!self.echo_cancellation_enabled);
+                }
+                tray::TrayEvent::Exit => self.request_exit(ctx),
+            }
+        }
+    }
+
+    fn show_window(&mut self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        ctx.request_repaint();
+    }
+
+    fn poll_start_on_login_task(&mut self) {
+        let Some(receiver) = self.start_on_login_task.as_ref() else {
+            return;
+        };
+
+        match receiver.try_recv() {
+            Ok((enabled, result)) => {
+                self.start_on_login_task = None;
+                self.pending_start_on_login_enabled = None;
+                match result {
+                    Ok(()) => {
+                        self.start_on_login_enabled = enabled;
+                        self.save_settings_after_user_change();
+                        self.status_message = if enabled {
+                            "已开启开机自启动".to_owned()
+                        } else {
+                            "已关闭开机自启动".to_owned()
+                        };
+                    }
+                    Err(error) => {
+                        self.status_message = format!("开机自启动设置失败：{error}");
+                    }
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.start_on_login_task = None;
+                self.pending_start_on_login_enabled = None;
+                self.status_message = "开机自启动设置失败：后台任务已断开".to_owned();
+            }
+        }
+    }
+
     fn handle_close_to_tray(&mut self, ctx: &egui::Context) {
+        if self.exit_requested {
+            return;
+        }
         if self.tray.is_some() && ctx.input(|input| input.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -646,10 +803,6 @@ impl ClearLineApp {
     }
 
     fn header(&mut self, ui: &mut egui::Ui) {
-        let is_running = self.pipeline.state().is_running();
-        let can_start =
-            can_start_pipeline(self.pipeline.state(), self.selected_device_id.is_some());
-
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
@@ -673,10 +826,11 @@ impl ClearLineApp {
             });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                top_control_switch(ui, is_running, can_start, |action| match action {
-                    ControlAction::Start => self.start_pipeline(),
-                    ControlAction::Stop => self.stop_pipeline(),
-                });
+                self.noise_suppression_toggle(ui);
+                ui.add_space(8.0);
+                self.exit_button(ui);
+                ui.add_space(8.0);
+                self.startup_toggle(ui);
             });
         });
     }
@@ -746,26 +900,6 @@ impl ClearLineApp {
             if ui
                 .add(
                     egui::Button::new(
-                        RichText::new(set_default_microphone_button_label()).color(Color32::WHITE),
-                    )
-                    .fill(ios_blue())
-                    .stroke(Stroke::NONE)
-                    .corner_radius(12)
-                    .min_size(Vec2::new(156.0, 32.0)),
-                )
-                .clicked()
-            {
-                match windows_settings::set_vb_cable_output_as_default_microphone() {
-                    Ok(()) => self.status_message = default_microphone_set_status().to_owned(),
-                    Err(error) => {
-                        self.status_message = default_microphone_set_failed_status(error);
-                    }
-                }
-            }
-            ui.add_space(8.0);
-            if ui
-                .add(
-                    egui::Button::new(
                         RichText::new(open_sound_settings_button_label()).color(ios_blue()),
                     )
                     .fill(ios_control_fill())
@@ -792,33 +926,6 @@ impl ClearLineApp {
             section_title(ui, "降噪强度", mode_card_subtitle());
             ui.add_space(10.0);
 
-            ui.horizontal(|ui| {
-                let selected = self.noise_suppression_enabled;
-                let button = egui::Button::new(
-                    RichText::new(noise_suppression_config_label(selected))
-                        .size(14.0)
-                        .color(if selected { Color32::WHITE } else { ios_text() }),
-                )
-                .fill(if selected {
-                    Color32::from_rgb(52, 199, 89)
-                } else {
-                    ios_control_fill()
-                })
-                .stroke(Stroke::NONE)
-                .corner_radius(18)
-                .min_size(Vec2::new(132.0, 36.0));
-
-                if ui.add(button).clicked() {
-                    self.noise_suppression_enabled = !self.noise_suppression_enabled;
-                    self.save_settings_after_user_change();
-                    self.apply_runtime_change_if_running();
-                }
-
-                ui.add_space(8.0);
-                self.startup_toggle(ui);
-            });
-
-            ui.add_space(12.0);
             ui.horizontal(|ui| {
                 for strength in SuppressionStrength::ALL {
                     let selected = self.suppression_strength == strength;
@@ -849,10 +956,10 @@ impl ClearLineApp {
         });
     }
 
-    fn startup_toggle(&mut self, ui: &mut egui::Ui) {
-        let selected = self.start_on_login_enabled;
+    fn noise_suppression_toggle(&mut self, ui: &mut egui::Ui) {
+        let selected = self.noise_suppression_enabled;
         let button = egui::Button::new(
-            RichText::new(start_on_login_config_label(selected))
+            RichText::new(noise_suppression_config_label(selected))
                 .size(14.0)
                 .color(if selected { Color32::WHITE } else { ios_text() }),
         )
@@ -866,21 +973,45 @@ impl ClearLineApp {
         .min_size(Vec2::new(132.0, 36.0));
 
         if ui.add(button).clicked() {
-            let enabled = !self.start_on_login_enabled;
-            match windows_settings::set_start_on_login_enabled(enabled) {
-                Ok(()) => {
-                    self.start_on_login_enabled = enabled;
-                    self.save_settings_after_user_change();
-                    self.status_message = if enabled {
-                        "已开启开机自启动".to_owned()
-                    } else {
-                        "已关闭开机自启动".to_owned()
-                    };
-                }
-                Err(error) => {
-                    self.status_message = format!("开机自启动设置失败：{error}");
-                }
-            }
+            self.set_noise_suppression_enabled(!self.noise_suppression_enabled);
+        }
+    }
+
+    fn startup_toggle(&mut self, ui: &mut egui::Ui) {
+        let selected = self.start_on_login_enabled;
+        let pending = self.pending_start_on_login_enabled.is_some();
+        let button = egui::Button::new(
+            RichText::new(start_on_login_config_label(selected, pending))
+                .size(14.0)
+                .color(if selected { Color32::WHITE } else { ios_text() }),
+        )
+        .fill(if selected {
+            Color32::from_rgb(52, 199, 89)
+        } else {
+            ios_control_fill()
+        })
+        .stroke(Stroke::NONE)
+        .corner_radius(18)
+        .min_size(Vec2::new(132.0, 36.0));
+
+        if ui.add_enabled(!pending, button).clicked() {
+            self.begin_start_on_login_change(!self.start_on_login_enabled);
+        }
+    }
+
+    fn exit_button(&mut self, ui: &mut egui::Ui) {
+        let button = egui::Button::new(
+            RichText::new(exit_app_button_label())
+                .size(14.0)
+                .color(ios_red()),
+        )
+        .fill(ios_control_fill())
+        .stroke(Stroke::NONE)
+        .corner_radius(18)
+        .min_size(Vec2::new(132.0, 36.0));
+
+        if ui.add(button).clicked() {
+            self.request_exit(ui.ctx());
         }
     }
 
@@ -903,10 +1034,11 @@ impl ClearLineApp {
                 .corner_radius(18)
                 .min_size(Vec2::new(150.0, 36.0));
 
-                if ui.add(button).clicked() {
-                    self.wind_noise_reduction_enabled = !self.wind_noise_reduction_enabled;
-                    self.save_settings_after_user_change();
-                    self.apply_runtime_change_if_running();
+                if ui
+                    .add_enabled(self.noise_suppression_enabled, button)
+                    .clicked()
+                {
+                    self.set_wind_noise_reduction_enabled(!self.wind_noise_reduction_enabled);
                 }
             }
 
@@ -928,10 +1060,11 @@ impl ClearLineApp {
                 .corner_radius(18)
                 .min_size(Vec2::new(132.0, 36.0));
 
-                if ui.add(button).clicked() {
-                    self.echo_cancellation_enabled = !self.echo_cancellation_enabled;
-                    self.save_settings_after_user_change();
-                    self.apply_runtime_change_if_running();
+                if ui
+                    .add_enabled(self.noise_suppression_enabled, button)
+                    .clicked()
+                {
+                    self.set_echo_cancellation_enabled(!self.echo_cancellation_enabled);
                 }
             }
         });
@@ -1167,62 +1300,6 @@ fn info_row(ui: &mut egui::Ui, label: &str, value: impl AsRef<str>) {
             ui.label(RichText::new(value.as_ref()).size(14.0).color(ios_text()));
         });
     });
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ControlAction {
-    Start,
-    Stop,
-}
-
-fn top_control_switch(
-    ui: &mut egui::Ui,
-    is_running: bool,
-    can_start: bool,
-    mut on_action: impl FnMut(ControlAction),
-) {
-    let enabled = is_running || can_start;
-    let action = if is_running {
-        ControlAction::Stop
-    } else {
-        ControlAction::Start
-    };
-    let (fill, text_color) = if is_running {
-        (ios_red(), Color32::WHITE)
-    } else if can_start {
-        (ios_blue(), Color32::WHITE)
-    } else {
-        (Color32::from_rgb(229, 229, 234), ios_secondary_text())
-    };
-
-    let switch_button = egui::Button::new(
-        RichText::new(top_control_label(is_running, can_start))
-            .size(16.0)
-            .strong()
-            .color(text_color),
-    )
-    .fill(fill)
-    .stroke(Stroke::NONE)
-    .corner_radius(22)
-    .min_size(Vec2::new(168.0, 44.0));
-
-    if ui.add_enabled(enabled, switch_button).clicked() {
-        on_action(action);
-    }
-}
-
-fn top_control_label(is_running: bool, can_start: bool) -> &'static str {
-    if is_running {
-        "停止降噪"
-    } else if can_start {
-        "开始降噪"
-    } else {
-        "选择设备后开始"
-    }
-}
-
-fn can_start_pipeline(state: &PipelineState, has_input_device: bool) -> bool {
-    !state.is_running() && has_input_device
 }
 
 fn buffer_fill_text(metrics: PipelineMetrics) -> String {
@@ -1756,18 +1833,6 @@ fn open_sound_settings_button_label() -> &'static str {
     "打开声音设置"
 }
 
-fn set_default_microphone_button_label() -> &'static str {
-    "设为默认麦克风"
-}
-
-fn default_microphone_set_status() -> &'static str {
-    "已将 CABLE Output 设为默认麦克风"
-}
-
-fn default_microphone_set_failed_status(error: impl std::fmt::Display) -> String {
-    format!("设置默认麦克风失败：{error}")
-}
-
 fn sound_settings_opened_status() -> &'static str {
     "已打开 Windows 声音设置"
 }
@@ -1796,12 +1861,18 @@ fn noise_suppression_config_label(enabled: bool) -> &'static str {
     }
 }
 
-fn start_on_login_config_label(enabled: bool) -> &'static str {
-    if enabled {
+fn start_on_login_config_label(enabled: bool, pending: bool) -> &'static str {
+    if pending {
+        "开机自启动：设置中"
+    } else if enabled {
         "开机自启动：开"
     } else {
         "开机自启动：关"
     }
+}
+
+fn exit_app_button_label() -> &'static str {
+    "退出程序"
 }
 
 fn selected_strength_label(strength: SuppressionStrength) -> &'static str {
@@ -1988,6 +2059,22 @@ mod tests {
     }
 
     #[test]
+    fn fresh_output_selection_prefers_vb_cable_over_default_speakers() {
+        let mut app = ClearLineApp::new_without_loading_settings_for_tests();
+        app.output_devices = vec![
+            AudioOutputDevice::new("default-out", "Default Speakers", true),
+            AudioOutputDevice::new("cable-out", "CABLE Input", false),
+        ];
+
+        app.ensure_selected_output_device();
+
+        assert_eq!(
+            app.selected_output_device_id.as_ref().unwrap().as_str(),
+            "cable-out"
+        );
+    }
+
+    #[test]
     fn app_settings_snapshot_includes_current_choices() {
         let mut app = ClearLineApp::new_without_loading_settings_for_tests();
         app.devices = vec![AudioInputDevice::new("mic-id", "Saved Mic", true)];
@@ -2029,6 +2116,81 @@ mod tests {
     }
 
     #[test]
+    fn startup_and_header_controls_follow_background_recording_model() {
+        let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
+        let header_source = production_source
+            .split("fn header")
+            .nth(1)
+            .and_then(|rest| rest.split("fn device_card").next())
+            .expect("header section exists");
+
+        assert!(production_source.contains("start_pipeline_if_ready"));
+        assert!(production_source.contains("app.start_pipeline_if_ready();"));
+        assert!(!header_source.contains("top_control_switch"));
+        assert!(header_source.contains("self.startup_toggle(ui);"));
+        assert!(header_source.contains("self.exit_button(ui);"));
+        assert!(header_source.contains("self.noise_suppression_toggle(ui);"));
+    }
+
+    #[test]
+    fn startup_toggle_uses_background_task_to_avoid_ui_stall() {
+        let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
+        let startup_change = production_source
+            .split("fn begin_start_on_login_change")
+            .nth(1)
+            .and_then(|rest| rest.split("fn request_exit").next())
+            .expect("startup change function exists");
+
+        assert!(startup_change.contains("std::thread::spawn"));
+        assert!(startup_change.contains("pending_start_on_login_enabled"));
+        assert!(startup_change.contains("start_on_login_task"));
+        assert!(production_source.contains("poll_start_on_login_task"));
+    }
+
+    #[test]
+    fn wind_and_echo_effects_are_gated_by_noise_suppression() {
+        let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
+
+        assert!(production_source.contains("fn effective_wind_noise_reduction_enabled"));
+        assert!(production_source.contains("fn effective_echo_cancellation_enabled"));
+        assert!(production_source
+            .contains(".with_wind_noise_reduction(self.effective_wind_noise_reduction_enabled())"));
+        assert!(production_source
+            .contains(".with_echo_cancellation(self.effective_echo_cancellation_enabled())"));
+    }
+
+    #[test]
+    fn tray_sources_include_context_menu_quick_settings_and_exit() {
+        let tray_source = include_str!("tray.rs");
+
+        for marker in [
+            "TrayEvent",
+            "CreatePopupMenu",
+            "TrackPopupMenu",
+            "ToggleNoiseSuppression",
+            "ToggleStartOnLogin",
+            "ToggleWindNoiseReduction",
+            "ToggleEchoCancellation",
+            "Exit",
+            "退出 ClearLine",
+        ] {
+            assert!(tray_source.contains(marker), "tray.rs missing {marker}");
+        }
+    }
+
+    #[test]
     fn runtime_control_changes_request_pipeline_restart_when_running() {
         let source = include_str!("main.rs");
         let device_card = source
@@ -2053,11 +2215,13 @@ mod tests {
         let source = include_str!("main.rs");
 
         assert!(source.contains("mod tray;"));
+        assert!(source.contains("handle_tray_events"));
         assert!(source.contains("close_requested()"));
         assert!(source.contains("ViewportCommand::CancelClose"));
         assert!(source.contains("ViewportCommand::Visible(false)"));
         assert!(source.contains("start_on_login_enabled"));
         assert!(source.contains("开机自启动"));
+        assert!(source.contains("退出程序"));
     }
 
     #[test]
@@ -2162,12 +2326,19 @@ mod tests {
     }
 
     #[test]
-    fn default_recording_device_prompt_labels_are_chinese() {
+    fn default_recording_device_prompt_only_opens_sound_settings() {
+        let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
+
         assert_eq!(default_recording_device_title(), "Windows 默认录音设备");
         assert!(default_recording_device_message().contains("默认录音设备"));
         assert!(default_recording_device_message().contains("CABLE Output"));
         assert_eq!(open_sound_settings_button_label(), "打开声音设置");
-        assert_eq!(set_default_microphone_button_label(), "设为默认麦克风");
+        assert!(!production_source.contains("set_vb_cable_output_as_default_microphone"));
+        assert!(!production_source.contains("set_default_microphone_button_label"));
     }
 
     #[test]
@@ -2176,14 +2347,6 @@ mod tests {
         assert_eq!(
             sound_settings_open_failed_status("仅 Windows 可用"),
             "打开 Windows 声音设置失败：仅 Windows 可用"
-        );
-        assert_eq!(
-            default_microphone_set_status(),
-            "已将 CABLE Output 设为默认麦克风"
-        );
-        assert_eq!(
-            default_microphone_set_failed_status("helper 失败"),
-            "设置默认麦克风失败：helper 失败"
         );
     }
 
@@ -2297,10 +2460,21 @@ mod tests {
     }
 
     #[test]
-    fn start_button_requires_only_input_device() {
-        assert!(can_start_pipeline(&PipelineState::Stopped, true));
-        assert!(!can_start_pipeline(&PipelineState::Stopped, false));
-        assert!(!can_start_pipeline(&PipelineState::Running, true));
+    fn app_auto_start_requires_input_and_vb_cable_output() {
+        let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
+        let auto_start = production_source
+            .split("fn start_pipeline_if_ready")
+            .nth(1)
+            .and_then(|rest| rest.split("fn apply_runtime_change_if_running").next())
+            .expect("start_pipeline_if_ready exists");
+
+        assert!(auto_start.contains("selected_device_id.is_some()"));
+        assert!(auto_start.contains("selected_output_device_id.is_some()"));
+        assert!(auto_start.contains("self.start_pipeline();"));
     }
 
     #[test]
@@ -2335,7 +2509,9 @@ mod tests {
     fn app_start_source_passes_echo_cancellation_to_pipeline() {
         let source = include_str!("main.rs");
 
-        assert!(source.contains(".with_echo_cancellation(self.echo_cancellation_enabled)"));
+        assert!(
+            source.contains(".with_echo_cancellation(self.effective_echo_cancellation_enabled())")
+        );
     }
 
     #[test]
@@ -2649,16 +2825,29 @@ mod tests {
     }
 
     #[test]
-    fn top_control_labels_are_chinese_and_tab_independent() {
-        assert_eq!(top_control_label(false, true), "开始降噪");
-        assert_eq!(top_control_label(true, true), "停止降噪");
+    fn top_header_control_labels_are_chinese() {
+        assert_eq!(noise_suppression_config_label(true), "降噪：开启");
+        assert_eq!(noise_suppression_config_label(false), "降噪：关闭");
+        assert_eq!(start_on_login_config_label(false, false), "开机自启动：关");
+        assert_eq!(start_on_login_config_label(true, false), "开机自启动：开");
+        assert_eq!(
+            start_on_login_config_label(true, true),
+            "开机自启动：设置中"
+        );
+        assert_eq!(exit_app_button_label(), "退出程序");
     }
 
     #[test]
-    fn top_control_label_explains_not_ready_state() {
-        assert_eq!(top_control_label(true, true), "停止降噪");
-        assert_eq!(top_control_label(false, true), "开始降噪");
-        assert_eq!(top_control_label(false, false), "选择设备后开始");
+    fn old_start_stop_control_is_not_in_production_ui() {
+        let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
+
+        assert!(!production_source.contains("开始降噪"));
+        assert!(!production_source.contains("停止降噪"));
+        assert!(!production_source.contains("top_control_switch"));
     }
 
     #[test]
@@ -2714,13 +2903,13 @@ mod tests {
     }
 
     #[test]
-    fn header_does_not_duplicate_state_badge_next_to_top_control() {
+    fn header_does_not_duplicate_state_badge_next_to_controls() {
         let source = include_str!("main.rs");
         let duplicated_badge_call = ["state_", "badge(ui, &state);"].concat();
 
         assert!(
             !source.contains(&duplicated_badge_call),
-            "顶部主按钮已经表达开始/停止状态，不应再并排显示运行/停止状态徽标"
+            "顶部控件已经表达常用状态，不应再并排显示运行/停止状态徽标"
         );
     }
 
