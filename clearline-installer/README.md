@@ -6,7 +6,7 @@ The installer embeds:
 
 - `dist/ClearLine.exe`
 - `dist/models/deepfilternet/*` required by runtime
-- official basic `third_party/vb-cable/VBCABLE_Driver_Pack45.zip`
+- local official basic `third_party/vb-cable/VBCABLE_Driver_Pack45.zip` (not tracked in Git)
 - `target/release/clearline-installer-helper.exe`
 
 `build-installer.ps1` builds `clearline-app` first and copies `target\release\clearline-app.exe` to `dist\ClearLine.exe`, so the generated installer uses the latest app binary.
@@ -16,6 +16,7 @@ Current backend: `vb-cable`.
 - ClearLine uses VB-Audio VB-CABLE as the virtual audio device.
 - VB-CABLE source: <https://www.vb-cable.com> / <https://vb-audio.com/Cable/>
 - VB-CABLE is donationware and users may support/license it through VB-Audio.
+- The VB-CABLE zip is a local build payload, not ClearLine-licensed source code.
 - ClearLine outputs to the VB-CABLE render endpoint, shown as `CABLE Input` or `CABLE In 16 Ch` depending on the official VB-CABLE package version.
 - User applications should select `CABLE Output` as the microphone.
 - Setup saves the current Windows default render/capture endpoints before VB-CABLE installation and restores them afterwards so Windows does not silently leave VB-CABLE as the default speaker or microphone.

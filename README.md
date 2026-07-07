@@ -183,6 +183,7 @@ ClearLine 的安装器项目位于 `clearline-setup/` 和 `clearline-installer/`
 - ClearLine uses VB-Audio VB-CABLE as the virtual audio device.
 - VB-CABLE source: <https://www.vb-cable.com> / <https://vb-audio.com/Cable/>
 - VB-CABLE is donationware and users may support/license it through VB-Audio.
+- VB-CABLE is a third-party package and is not covered by the ClearLine source license; the development zip is kept local and ignored by Git.
 - ClearLine 输出到 VB-CABLE 播放端点。官方基础版 VB-CABLE 在不同版本中可能显示为 `CABLE Input` 或 `CABLE In 16 Ch`。
 - Discord、微信、QQ、浏览器会议、游戏语音等用户软件请选择录音设备 `CABLE Output`。
 - 安装器会在安装 VB-CABLE 前保存当前默认播放/录音设备，安装后恢复它们，避免 Windows 自动把默认播放或录音设备切到 VB-CABLE。ClearLine 不会自动设置默认麦克风；需要用户在 Windows 或语音软件中手动选择 `CABLE Output`。
@@ -283,6 +284,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-authenticode
 - `SuppressorRuntimeInfo`：描述当前降噪器后端名称、固定帧大小和是否为真实降噪后端。
 - `PipelineRuntimeInfo`：描述运行中的输入格式、输出格式和降噪器运行时信息。
 - `PipelineState`：`Stopped` / `Starting` / `Running` / `Error`。
+
+## 许可
+
+ClearLine 自有源码采用 `MIT OR Apache-2.0` 双许可，详见 `LICENSE-MIT` 和 `LICENSE-APACHE`。第三方源码、模型和二进制 payload 仍遵循各自上游许可，详见 `NOTICE.md`。
+
+公开源码仓库不跟踪 VB-Audio VB-CABLE zip 包；需要构建安装器时，请按 `third_party/vb-cable/README.md` 将官方 zip 放到本地对应路径。
 
 ## 下一步建议
 

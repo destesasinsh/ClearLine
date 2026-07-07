@@ -14,3 +14,4 @@ clearline-driver/**/Release/
 clearline-driver/**/*.user
 clearline-driver/**/*.tlog
 clearline-driver/**/*.lastbuildstate
+third_party/vb-cable/VBCABLE_Driver_Pack45.zip
