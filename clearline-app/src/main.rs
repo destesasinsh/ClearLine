@@ -623,6 +623,7 @@ impl eframe::App for ClearLineApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.handle_tray_events(ui.ctx());
         self.poll_start_on_login_task();
+        self.update_tray_menu_state();
         self.handle_close_to_tray(ui.ctx());
         self.sync_pipeline_level();
         if self.pipeline.state().is_running() || self.start_on_login_task.is_some() {
@@ -683,6 +684,20 @@ impl ClearLineApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         ctx.request_repaint();
+    }
+
+    fn update_tray_menu_state(&self) {
+        let Some(tray) = self.tray.as_ref() else {
+            return;
+        };
+        tray.update_menu_state(tray::TrayMenuState {
+            noise_suppression_enabled: self.noise_suppression_enabled,
+            start_on_login_enabled: self
+                .pending_start_on_login_enabled
+                .unwrap_or(self.start_on_login_enabled),
+            wind_noise_reduction_enabled: self.wind_noise_reduction_enabled,
+            echo_cancellation_enabled: self.echo_cancellation_enabled,
+        });
     }
 
     fn poll_start_on_login_task(&mut self) {
@@ -827,10 +842,6 @@ impl ClearLineApp {
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.noise_suppression_toggle(ui);
-                ui.add_space(8.0);
-                self.exit_button(ui);
-                ui.add_space(8.0);
-                self.startup_toggle(ui);
             });
         });
     }
@@ -974,44 +985,6 @@ impl ClearLineApp {
 
         if ui.add(button).clicked() {
             self.set_noise_suppression_enabled(!self.noise_suppression_enabled);
-        }
-    }
-
-    fn startup_toggle(&mut self, ui: &mut egui::Ui) {
-        let selected = self.start_on_login_enabled;
-        let pending = self.pending_start_on_login_enabled.is_some();
-        let button = egui::Button::new(
-            RichText::new(start_on_login_config_label(selected, pending))
-                .size(14.0)
-                .color(if selected { Color32::WHITE } else { ios_text() }),
-        )
-        .fill(if selected {
-            Color32::from_rgb(52, 199, 89)
-        } else {
-            ios_control_fill()
-        })
-        .stroke(Stroke::NONE)
-        .corner_radius(18)
-        .min_size(Vec2::new(132.0, 36.0));
-
-        if ui.add_enabled(!pending, button).clicked() {
-            self.begin_start_on_login_change(!self.start_on_login_enabled);
-        }
-    }
-
-    fn exit_button(&mut self, ui: &mut egui::Ui) {
-        let button = egui::Button::new(
-            RichText::new(exit_app_button_label())
-                .size(14.0)
-                .color(ios_red()),
-        )
-        .fill(ios_control_fill())
-        .stroke(Stroke::NONE)
-        .corner_radius(18)
-        .min_size(Vec2::new(132.0, 36.0));
-
-        if ui.add(button).clicked() {
-            self.request_exit(ui.ctx());
         }
     }
 
@@ -1861,20 +1834,6 @@ fn noise_suppression_config_label(enabled: bool) -> &'static str {
     }
 }
 
-fn start_on_login_config_label(enabled: bool, pending: bool) -> &'static str {
-    if pending {
-        "开机自启动：设置中"
-    } else if enabled {
-        "开机自启动：开"
-    } else {
-        "开机自启动：关"
-    }
-}
-
-fn exit_app_button_label() -> &'static str {
-    "退出程序"
-}
-
 fn selected_strength_label(strength: SuppressionStrength) -> &'static str {
     strength_button_label(strength)
 }
@@ -1945,10 +1904,6 @@ fn ios_secondary_text() -> Color32 {
 
 fn ios_blue() -> Color32 {
     Color32::from_rgb(0, 122, 255)
-}
-
-fn ios_red() -> Color32 {
-    Color32::from_rgb(255, 59, 48)
 }
 
 #[cfg(test)]
@@ -2116,7 +2071,7 @@ mod tests {
     }
 
     #[test]
-    fn startup_and_header_controls_follow_background_recording_model() {
+    fn header_only_shows_noise_suppression_control() {
         let source = include_str!("main.rs");
         let production_source = source
             .split("#[cfg(test)]\nmod tests")
@@ -2131,13 +2086,13 @@ mod tests {
         assert!(production_source.contains("start_pipeline_if_ready"));
         assert!(production_source.contains("app.start_pipeline_if_ready();"));
         assert!(!header_source.contains("top_control_switch"));
-        assert!(header_source.contains("self.startup_toggle(ui);"));
-        assert!(header_source.contains("self.exit_button(ui);"));
         assert!(header_source.contains("self.noise_suppression_toggle(ui);"));
+        assert!(!header_source.contains("self.startup_toggle(ui);"));
+        assert!(!header_source.contains("self.exit_button(ui);"));
     }
 
     #[test]
-    fn startup_toggle_uses_background_task_to_avoid_ui_stall() {
+    fn tray_startup_setting_uses_background_task_to_avoid_ui_stall() {
         let source = include_str!("main.rs");
         let production_source = source
             .split("#[cfg(test)]\nmod tests")
@@ -2177,8 +2132,11 @@ mod tests {
 
         for marker in [
             "TrayEvent",
+            "TrayMenuState",
             "CreatePopupMenu",
             "TrackPopupMenu",
+            "MF_CHECKED",
+            "append_checked_menu_item",
             "ToggleNoiseSuppression",
             "ToggleStartOnLogin",
             "ToggleWindNoiseReduction",
@@ -2188,6 +2146,27 @@ mod tests {
         ] {
             assert!(tray_source.contains(marker), "tray.rs missing {marker}");
         }
+    }
+
+    #[test]
+    fn app_updates_tray_menu_state_from_current_settings() {
+        let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
+        let update_source = production_source
+            .split("fn update_tray_menu_state")
+            .nth(1)
+            .and_then(|rest| rest.split("fn poll_start_on_login_task").next())
+            .expect("update_tray_menu_state exists");
+
+        assert!(production_source.contains("self.update_tray_menu_state();"));
+        assert!(update_source.contains("noise_suppression_enabled: self.noise_suppression_enabled"));
+        assert!(update_source.contains("pending_start_on_login_enabled"));
+        assert!(update_source
+            .contains("wind_noise_reduction_enabled: self.wind_noise_reduction_enabled"));
+        assert!(update_source.contains("echo_cancellation_enabled: self.echo_cancellation_enabled"));
     }
 
     #[test]
@@ -2211,8 +2190,12 @@ mod tests {
     }
 
     #[test]
-    fn app_sources_include_tray_and_startup_controls() {
+    fn app_sources_route_startup_and_exit_through_tray_not_main_window() {
         let source = include_str!("main.rs");
+        let production_source = source
+            .split("#[cfg(test)]\nmod tests")
+            .next()
+            .expect("production source section exists");
 
         assert!(source.contains("mod tray;"));
         assert!(source.contains("handle_tray_events"));
@@ -2220,8 +2203,9 @@ mod tests {
         assert!(source.contains("ViewportCommand::CancelClose"));
         assert!(source.contains("ViewportCommand::Visible(false)"));
         assert!(source.contains("start_on_login_enabled"));
-        assert!(source.contains("开机自启动"));
-        assert!(source.contains("退出程序"));
+        assert!(!production_source.contains("fn startup_toggle"));
+        assert!(!production_source.contains("fn exit_button"));
+        assert!(!production_source.contains("exit_app_button_label"));
     }
 
     #[test]
@@ -2828,13 +2812,6 @@ mod tests {
     fn top_header_control_labels_are_chinese() {
         assert_eq!(noise_suppression_config_label(true), "降噪：开启");
         assert_eq!(noise_suppression_config_label(false), "降噪：关闭");
-        assert_eq!(start_on_login_config_label(false, false), "开机自启动：关");
-        assert_eq!(start_on_login_config_label(true, false), "开机自启动：开");
-        assert_eq!(
-            start_on_login_config_label(true, true),
-            "开机自启动：设置中"
-        );
-        assert_eq!(exit_app_button_label(), "退出程序");
     }
 
     #[test]

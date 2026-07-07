@@ -1,8 +1,10 @@
 #[cfg(windows)]
 mod platform {
+    use super::TrayMenuState;
+
     use std::mem::size_of;
     use std::ptr::null_mut;
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Arc, Mutex};
     use std::thread::{self, JoinHandle};
 
     use eframe::egui;
@@ -15,9 +17,9 @@ mod platform {
         AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
         DispatchMessageW, GetCursorPos, GetMessageW, LoadIconW, PostMessageW, RegisterClassW,
         SetForegroundWindow, TrackPopupMenu, TranslateMessage, CS_HREDRAW, CS_VREDRAW,
-        CW_USEDEFAULT, GWLP_USERDATA, HMENU, IDI_APPLICATION, MF_SEPARATOR, MF_STRING, MSG,
-        TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_LBUTTONDBLCLK,
-        WM_NCCREATE, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
+        CW_USEDEFAULT, GWLP_USERDATA, HMENU, IDI_APPLICATION, MF_CHECKED, MF_SEPARATOR, MF_STRING,
+        MF_UNCHECKED, MSG, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CLOSE, WM_CREATE, WM_DESTROY,
+        WM_LBUTTONDBLCLK, WM_NCCREATE, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
     };
 
     const TRAY_ID: u32 = 1;
@@ -41,6 +43,7 @@ mod platform {
 
     pub struct TrayController {
         hwnd: isize,
+        menu_state: Arc<Mutex<TrayMenuState>>,
         thread: Option<JoinHandle<()>>,
     }
 
@@ -48,8 +51,10 @@ mod platform {
         pub fn install(ctx: egui::Context) -> Option<(Self, mpsc::Receiver<TrayEvent>)> {
             let (hwnd_sender, hwnd_receiver) = mpsc::sync_channel(1);
             let (event_sender, event_receiver) = mpsc::channel();
+            let menu_state = Arc::new(Mutex::new(TrayMenuState::default()));
+            let menu_state_for_thread = Arc::clone(&menu_state);
             let thread = thread::spawn(move || {
-                let hwnd = unsafe { create_tray_window(ctx, event_sender) };
+                let hwnd = unsafe { create_tray_window(ctx, event_sender, menu_state_for_thread) };
                 let _ = hwnd_sender.send(hwnd as isize);
                 if hwnd.is_null() {
                     return;
@@ -73,10 +78,17 @@ mod platform {
             Some((
                 Self {
                     hwnd,
+                    menu_state,
                     thread: Some(thread),
                 },
                 event_receiver,
             ))
+        }
+
+        pub fn update_menu_state(&self, state: TrayMenuState) {
+            if let Ok(mut menu_state) = self.menu_state.lock() {
+                *menu_state = state;
+            }
         }
     }
 
@@ -94,6 +106,7 @@ mod platform {
     unsafe fn create_tray_window(
         ctx: egui::Context,
         event_sender: mpsc::Sender<TrayEvent>,
+        menu_state: Arc<Mutex<TrayMenuState>>,
     ) -> HWND {
         let class_name = to_wide("ClearLineTrayWindow");
         let instance = GetModuleHandleW(std::ptr::null());
@@ -106,7 +119,11 @@ mod platform {
         };
         RegisterClassW(&class);
 
-        let boxed = Box::new(TrayState { ctx, event_sender });
+        let boxed = Box::new(TrayState {
+            ctx,
+            event_sender,
+            menu_state,
+        });
         let hwnd = CreateWindowExW(
             0,
             class_name.as_ptr(),
@@ -137,6 +154,7 @@ mod platform {
     struct TrayState {
         ctx: egui::Context,
         event_sender: mpsc::Sender<TrayEvent>,
+        menu_state: Arc<Mutex<TrayMenuState>>,
     }
 
     unsafe extern "system" fn window_proc(
@@ -224,12 +242,38 @@ mod platform {
             return;
         }
 
+        let menu_state = state
+            .menu_state
+            .lock()
+            .map(|state| *state)
+            .unwrap_or_default();
+
         append_menu_item(menu, MENU_SHOW, "打开 ClearLine");
         append_separator(menu);
-        append_menu_item(menu, MENU_TOGGLE_DENOISE, "切换降噪开关");
-        append_menu_item(menu, MENU_TOGGLE_STARTUP, "切换开机自启动");
-        append_menu_item(menu, MENU_TOGGLE_WIND, "切换抗风噪增强");
-        append_menu_item(menu, MENU_TOGGLE_ECHO, "切换回音消除");
+        append_checked_menu_item(
+            menu,
+            MENU_TOGGLE_DENOISE,
+            "降噪",
+            menu_state.noise_suppression_enabled,
+        );
+        append_checked_menu_item(
+            menu,
+            MENU_TOGGLE_STARTUP,
+            "开机自启动",
+            menu_state.start_on_login_enabled,
+        );
+        append_checked_menu_item(
+            menu,
+            MENU_TOGGLE_WIND,
+            "抗风噪增强",
+            menu_state.wind_noise_reduction_enabled,
+        );
+        append_checked_menu_item(
+            menu,
+            MENU_TOGGLE_ECHO,
+            "回音消除",
+            menu_state.echo_cancellation_enabled,
+        );
         append_separator(menu);
         append_menu_item(menu, MENU_EXIT, "退出 ClearLine");
 
@@ -265,6 +309,12 @@ mod platform {
     unsafe fn append_menu_item(menu: HMENU, id: u32, label: &str) {
         let label = to_wide(label);
         AppendMenuW(menu, MF_STRING, id as usize, label.as_ptr());
+    }
+
+    unsafe fn append_checked_menu_item(menu: HMENU, id: u32, label: &str, checked: bool) {
+        let label = to_wide(label);
+        let check_flag = if checked { MF_CHECKED } else { MF_UNCHECKED };
+        AppendMenuW(menu, MF_STRING | check_flag, id as usize, label.as_ptr());
     }
 
     unsafe fn append_separator(menu: HMENU) {
@@ -312,6 +362,14 @@ mod platform {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrayMenuState {
+    pub noise_suppression_enabled: bool,
+    pub start_on_login_enabled: bool,
+    pub wind_noise_reduction_enabled: bool,
+    pub echo_cancellation_enabled: bool,
+}
+
 #[cfg(windows)]
 pub use platform::TrayController;
 #[cfg(windows)]
@@ -339,4 +397,6 @@ impl TrayController {
     ) -> Option<(Self, std::sync::mpsc::Receiver<TrayEvent>)> {
         None
     }
+
+    pub fn update_menu_state(&self, _state: TrayMenuState) {}
 }
