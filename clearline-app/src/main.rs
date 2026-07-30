@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod audio_defaults;
 mod settings;
 mod tray;
 mod update;
@@ -97,6 +98,9 @@ struct ClearLineApp {
     tray_events: Option<mpsc::Receiver<tray::TrayEvent>>,
     start_on_login_task: Option<mpsc::Receiver<(bool, Result<(), String>)>>,
     pending_start_on_login_enabled: Option<bool>,
+    enforce_vb_cable_default_capture: bool,
+    enforce_default_task: Option<mpsc::Receiver<Result<audio_defaults::EnforceOutcome, String>>>,
+    pending_enforce_vb_cable_default_capture: Option<bool>,
     update_sender: mpsc::Sender<update::UpdateEvent>,
     update_events: mpsc::Receiver<update::UpdateEvent>,
     update_state: UpdateUiState,
@@ -236,6 +240,7 @@ impl ClearLineApp {
         app.refresh_devices();
         app.start_on_login_enabled = windows_settings::is_start_on_login_enabled();
         app.start_pipeline_if_ready();
+        app.begin_enforce_default_capture_if_enabled();
         app
     }
 
@@ -270,6 +275,9 @@ impl ClearLineApp {
             tray_events: None,
             start_on_login_task: None,
             pending_start_on_login_enabled: None,
+            enforce_vb_cable_default_capture: false,
+            enforce_default_task: None,
+            pending_enforce_vb_cable_default_capture: None,
             update_sender,
             update_events,
             update_state: UpdateUiState::Idle,
@@ -385,6 +393,7 @@ impl ClearLineApp {
         self.noise_suppression_enabled = settings.noise_suppression_enabled;
         self.microphone_boost_enabled = settings.microphone_boost_enabled;
         self.start_on_login_enabled = settings.start_on_login_enabled;
+        self.enforce_vb_cable_default_capture = settings.enforce_vb_cable_default_capture;
         self.echo_cancellation_enabled = if is_legacy_settings {
             true
         } else {
@@ -444,6 +453,7 @@ impl ClearLineApp {
             noise_suppression_enabled: self.noise_suppression_enabled,
             microphone_boost_enabled: self.microphone_boost_enabled,
             start_on_login_enabled: self.start_on_login_enabled,
+            enforce_vb_cable_default_capture: self.enforce_vb_cable_default_capture,
             deepfilter_model_dir: String::new(),
         }
     }
@@ -537,6 +547,37 @@ impl ClearLineApp {
                 .map_err(|error| error.to_string());
             let _ = sender.send((enabled, result));
         });
+    }
+
+    fn begin_enforce_default_capture_if_enabled(&mut self) {
+        if !self.enforce_vb_cable_default_capture {
+            return;
+        }
+        if self.enforce_default_task.is_some() || self.pending_enforce_vb_cable_default_capture.is_some()
+        {
+            return;
+        }
+
+        let (sender, receiver) = mpsc::channel();
+        self.enforce_default_task = Some(receiver);
+        self.pending_enforce_vb_cable_default_capture = Some(self.enforce_vb_cable_default_capture);
+        self.status_message = "正在检查默认录音设备".to_owned();
+
+        std::thread::spawn(move || {
+            let result = audio_defaults::ensure_default_capture_is_cable_output();
+            let _ = sender.send(result);
+        });
+    }
+
+    fn set_enforce_vb_cable_default_capture_enabled(&mut self, enabled: bool) {
+        if self.enforce_vb_cable_default_capture == enabled {
+            return;
+        }
+        self.enforce_vb_cable_default_capture = enabled;
+        self.save_settings_after_user_change();
+        if enabled {
+            self.begin_enforce_default_capture_if_enabled();
+        }
     }
 
     fn request_exit(&mut self, ctx: &egui::Context) {
@@ -633,12 +674,14 @@ impl eframe::App for ClearLineApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.handle_tray_events(ui.ctx());
         self.poll_start_on_login_task();
+        self.poll_enforce_default_task();
         self.poll_update_events();
         self.update_tray_menu_state();
         self.handle_close_to_tray(ui.ctx());
         self.sync_pipeline_level();
         if self.pipeline.state().is_running()
             || self.start_on_login_task.is_some()
+            || self.enforce_default_task.is_some()
             || matches!(
                 self.update_state,
                 UpdateUiState::Checking | UpdateUiState::Downloading
@@ -746,6 +789,39 @@ impl ClearLineApp {
                 self.start_on_login_task = None;
                 self.pending_start_on_login_enabled = None;
                 self.status_message = "开机自启动设置失败：后台任务已断开".to_owned();
+            }
+        }
+    }
+
+    fn poll_enforce_default_task(&mut self) {
+        let Some(receiver) = self.enforce_default_task.as_ref() else {
+            return;
+        };
+
+        match receiver.try_recv() {
+            Ok(result) => {
+                self.enforce_default_task = None;
+                self.pending_enforce_vb_cable_default_capture = None;
+                self.status_message = match result {
+                    Ok(audio_defaults::EnforceOutcome::AlreadyCableOutput) => {
+                        "默认录音设备已是 CABLE Output".to_owned()
+                    }
+                    Ok(audio_defaults::EnforceOutcome::SetToCableOutput) => {
+                        "已将 CABLE Output 设为默认录音设备".to_owned()
+                    }
+                    Ok(audio_defaults::EnforceOutcome::CableOutputNotFound) => {
+                        "未找到 CABLE Output 录音端点，已跳过锁定默认设备".to_owned()
+                    }
+                    Err(error) => {
+                        format!("锁定默认录音设备失败：{error}")
+                    }
+                };
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.enforce_default_task = None;
+                self.pending_enforce_vb_cable_default_capture = None;
+                self.status_message = "锁定默认录音设备失败：后台任务已断开".to_owned();
             }
         }
     }
@@ -938,25 +1014,51 @@ impl ClearLineApp {
             ui.set_min_width(ui.available_width());
             section_title(ui, "Windows 录音设备", "语音软件请选择 CABLE Output");
             ui.add_space(8.0);
+            self.enforce_vb_cable_default_toggle(ui);
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(10.0);
             self.default_recording_device_prompt(ui);
+        });
+    }
+
+    fn enforce_vb_cable_default_toggle(&mut self, ui: &mut egui::Ui) {
+        let selected = self.enforce_vb_cable_default_capture;
+        let pending = self.pending_enforce_vb_cable_default_capture;
+        let is_pending = pending.is_some();
+        let effective_selected = pending.unwrap_or(selected);
+
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                let button = egui::Button::new(
+                    RichText::new(enforce_vb_cable_default_config_label(effective_selected))
+                        .size(14.0)
+                        .color(if effective_selected { Color32::WHITE } else { ios_text() }),
+                )
+                .fill(if effective_selected {
+                    Color32::from_rgb(52, 199, 89)
+                } else {
+                    ios_control_fill()
+                })
+                .stroke(Stroke::NONE)
+                .corner_radius(18)
+                .min_size(Vec2::new(220.0, 36.0));
+
+                if ui.add_enabled(!is_pending, button).clicked() {
+                    self.set_enforce_vb_cable_default_capture_enabled(!selected);
+                }
+            });
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(enforce_vb_cable_default_hint())
+                    .size(13.0)
+                    .color(ios_secondary_text()),
+            );
         });
     }
 
     fn default_recording_device_prompt(&mut self, ui: &mut egui::Ui) {
         ui.vertical(|ui| {
-            ui.label(
-                RichText::new(default_recording_device_title())
-                    .size(14.0)
-                    .strong()
-                    .color(ios_text()),
-            );
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(default_recording_device_message())
-                    .size(13.0)
-                    .color(ios_secondary_text()),
-            );
-            ui.add_space(10.0);
             if ui
                 .add(
                     egui::Button::new(
@@ -1618,6 +1720,18 @@ fn microphone_boost_config_label(enabled: bool) -> &'static str {
     }
 }
 
+fn enforce_vb_cable_default_config_label(enabled: bool) -> &'static str {
+    if enabled {
+        "启动时锁定 CABLE Output：开启"
+    } else {
+        "启动时锁定 CABLE Output：关闭"
+    }
+}
+
+fn enforce_vb_cable_default_hint() -> &'static str {
+    "开启后，ClearLine 启动时会检查默认录音设备是否为 CABLE Output，如不是则自动切换。解决重启后 Windows 把默认录音设备改回物理麦克风的问题。"
+}
+
 fn microphone_boost_runtime_label(runtime_info: Option<&PipelineRuntimeInfo>) -> String {
     runtime_info
         .map(|info| {
@@ -1960,14 +2074,6 @@ fn is_vb_cable_render_device_name(name: &str) -> bool {
         && !normalized.contains("cable-b")
         && !normalized.contains("cable-c")
         && !normalized.contains("cable-d")
-}
-
-fn default_recording_device_title() -> &'static str {
-    "Windows 默认录音设备"
-}
-
-fn default_recording_device_message() -> &'static str {
-    "如需让 Discord、微信、QQ、浏览器会议等应用使用降噪后的声音，请在 Windows 中把 CABLE Output 设为默认录音设备。"
 }
 
 fn open_sound_settings_button_label() -> &'static str {
@@ -2497,6 +2603,7 @@ mod tests {
             noise_suppression_enabled: true,
             microphone_boost_enabled: true,
             start_on_login_enabled: false,
+            enforce_vb_cable_default_capture: false,
             deepfilter_model_dir: String::new(),
         });
 
@@ -2544,9 +2651,6 @@ mod tests {
             .next()
             .expect("production source section exists");
 
-        assert_eq!(default_recording_device_title(), "Windows 默认录音设备");
-        assert!(default_recording_device_message().contains("默认录音设备"));
-        assert!(default_recording_device_message().contains("CABLE Output"));
         assert_eq!(open_sound_settings_button_label(), "打开声音设置");
         assert!(!production_source.contains("set_vb_cable_output_as_default_microphone"));
         assert!(!production_source.contains("set_default_microphone_button_label"));

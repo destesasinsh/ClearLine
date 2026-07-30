@@ -378,7 +378,7 @@ dependencies = [
 
 [[package]]
 name = "clearline-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clearline-core",
@@ -388,13 +388,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "ureq",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
  "winresource",
 ]
 
 [[package]]
 name = "clearline-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aec3",
  "cpal",
@@ -411,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "clearline-installer-helper"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -422,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "clearline-lab"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "cpal",
@@ -431,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "clearline-setup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "embed-manifest",

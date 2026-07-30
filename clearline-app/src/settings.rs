@@ -44,6 +44,8 @@ pub struct PersistedSettings {
     #[serde(default)]
     pub start_on_login_enabled: bool,
     #[serde(default)]
+    pub enforce_vb_cable_default_capture: bool,
+    #[serde(default)]
     pub deepfilter_model_dir: String,
 }
 
@@ -63,6 +65,7 @@ impl Default for PersistedSettings {
             noise_suppression_enabled: true,
             microphone_boost_enabled: true,
             start_on_login_enabled: false,
+            enforce_vb_cable_default_capture: false,
             deepfilter_model_dir: String::new(),
         }
     }
@@ -221,6 +224,7 @@ mod tests {
         assert!(settings.noise_suppression_enabled);
         assert!(settings.microphone_boost_enabled);
         assert!(!settings.start_on_login_enabled);
+        assert!(!settings.enforce_vb_cable_default_capture);
         assert!(settings.deepfilter_model_dir.is_empty());
     }
 
@@ -250,6 +254,7 @@ mod tests {
         assert!(settings.noise_suppression_enabled);
         assert!(settings.microphone_boost_enabled);
         assert!(!settings.start_on_login_enabled);
+        assert!(!settings.enforce_vb_cable_default_capture);
     }
 
     #[test]
@@ -268,6 +273,7 @@ mod tests {
             noise_suppression_enabled: false,
             microphone_boost_enabled: false,
             start_on_login_enabled: true,
+            enforce_vb_cable_default_capture: true,
             deepfilter_model_dir: r"E:\Dev\模型onnx".to_owned(),
         };
 
