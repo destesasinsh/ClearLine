@@ -564,8 +564,11 @@ impl ClearLineApp {
         self.status_message = "正在检查默认录音设备".to_owned();
 
         std::thread::spawn(move || {
-            let result = audio_defaults::ensure_default_capture_is_cable_output();
+            let result = audio_defaults::ensure_default_capture_is_cable_output_with_retry();
             let _ = sender.send(result);
+            // 启动检查后做有限次数的跟进复查：开机后 USB 麦克风驱动（如 MCHOSE HUB）
+            // 可能在数秒~数十秒内抢占默认录音设备，需在窗口期内再查几次。
+            audio_defaults::enforce_default_capture_followup();
         });
     }
 

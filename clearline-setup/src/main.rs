@@ -22,6 +22,7 @@ const APP_NAME: &str = "ClearLine";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const SETUP_EXE_NAME: &str = "ClearLineSetup.exe";
 const UNINSTALL_EXE_NAME: &str = "ClearLineUninstall.exe";
+const APP_EXE_NAME: &str = "ClearLine.exe";
 const HELPER_RELATIVE_PATH: &str = "installer/clearline-installer-helper.exe";
 const VB_CABLE_PAYLOAD_DIR: &str = "virtual-audio/vb-cable";
 const VB_CABLE_ZIP_NAME: &str = "VBCABLE_Driver_Pack45.zip";
@@ -255,6 +256,7 @@ fn install_with_log(
 
     let target_dir = target_dir.unwrap_or_else(default_install_dir);
     log.line(format!("Installing {APP_NAME} to {}", target_dir.display()));
+    stop_running_app(log);
     fs::create_dir_all(&target_dir)?;
     log.line("Writing embedded payload files");
     write_payload(&target_dir)?;
@@ -295,6 +297,40 @@ fn install_with_log(
         );
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn stop_running_app(log: &mut SetupLog) {
+    log.line(format!("Stopping running {APP_NAME} ({APP_EXE_NAME}) if present"));
+    // 直接 /F /T 强制结束进程树：某些托盘应用会拦截 WM_CLOSE 最小化到托盘而不退出，
+    // 优雅关闭不可靠。taskkill 退出码：0=已终止，128=未找到进程，1=拒绝访问等。
+    for attempt in 1..=3u8 {
+        let status = Command::new("taskkill")
+            .args(["/F", "/T", "/IM", APP_EXE_NAME])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        let code = status.ok().and_then(|s| s.code());
+        log.line(format!("  attempt {attempt}: taskkill /F /T => {code:?}"));
+        if matches!(code, Some(0) | Some(128)) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    // 确认进程是否仍在运行（排查 taskkill 未命中或权限不足）。
+    if let Ok(out) = Command::new("tasklist")
+        .args(["/FI", &format!("IMAGENAME eq {APP_EXE_NAME}"), "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if stdout.contains(APP_EXE_NAME) {
+            log.line(format!("  WARNING: {APP_EXE_NAME} still running after kill attempts"));
+        } else {
+            log.line("  tasklist confirms process is gone");
+        }
+    }
+    // 进程被终止后，文件句柄释放可能略有延迟，等待片刻再继续写文件。
+    std::thread::sleep(Duration::from_millis(800));
 }
 
 #[cfg(windows)]
@@ -347,6 +383,7 @@ fn uninstall_with_log(
         "Uninstalling {APP_NAME} from {}",
         target_dir.display()
     ));
+    stop_running_app(log);
 
     let remove_vb_cable = resolve_remove_vb_cable_choice(remove_vb_cable, quiet, log)?;
     if remove_vb_cable {
@@ -461,10 +498,32 @@ fn write_payload(target_dir: &Path) -> Result<()> {
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(&destination, file.bytes)
-            .map_err(|err| anyhow!("write {}: {err}", destination.display()))?;
+        write_file_with_retry(&destination, file.bytes)?;
     }
     Ok(())
+}
+
+/// 写入单个 payload 文件，对 Windows 共享违例（os error 32）做短暂重试：
+/// 进程刚被 taskkill 终止后文件句柄释放可能有延迟，杀毒软件扫描也会瞬时占用。
+fn write_file_with_retry(destination: &Path, bytes: &[u8]) -> Result<()> {
+    let mut last_err: Option<std::io::Error> = None;
+    for _ in 0..5u8 {
+        match fs::write(destination, bytes) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.raw_os_error() == Some(32) => {
+                last_err = Some(err);
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            Err(err) => {
+                return Err(anyhow!("write {}: {err}", destination.display()));
+            }
+        }
+    }
+    Err(anyhow!(
+        "write {}: {} (重试 5 次仍被占用，请确认 ClearLine 已关闭)",
+        destination.display(),
+        last_err.unwrap()
+    ))
 }
 
 #[cfg(windows)]
