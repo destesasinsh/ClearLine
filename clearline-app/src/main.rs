@@ -29,6 +29,7 @@ use settings::{
 };
 
 const INITIAL_WINDOW_SIZE: [f32; 2] = [1085.0, 580.0];
+const CONTENT_WIDTH: f32 = 620.0;
 const MINIMUM_WINDOW_SIZE: [f32; 2] = [1085.0, 580.0];
 const PACKAGED_DEEPFILTER_MODEL_DIR: &str = "models/deepfilternet";
 const DEEPFILTER_MODEL_DIR_ENV: &str = "CLEARLINE_DF_MODEL_DIR";
@@ -693,20 +694,35 @@ impl eframe::App for ClearLineApp {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
 
+        let background = ui.painter().clone();
+        let bounds = ui.max_rect();
         egui::Frame::NONE
             .fill(ios_background())
             .inner_margin(egui::Margin::symmetric(20, 16))
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
-                self.header(ui);
-                ui.add_space(12.0);
-                self.tab_bar(ui);
-                ui.add_space(12.0);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        self.desktop_content(ui);
+                let level = if self.pipeline.state().is_running() {
+                    self.input_level.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                paint_audio_background(&background, bounds, level);
+                ui.vertical_centered(|ui| {
+                    ui.set_max_width(CONTENT_WIDTH);
+                    ui.vertical(|ui| {
+                        self.header(ui);
+                        ui.add_space(10.0);
+                        self.tab_bar(ui);
+                        ui.add_space(10.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt(tab_label(self.selected_tab))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| match self.selected_tab {
+                                AppTab::Device => self.device_tab(ui),
+                                AppTab::Status => self.status_tab(ui),
+                            });
                     });
+                });
             });
     }
 }
@@ -870,47 +886,30 @@ impl ClearLineApp {
         }
     }
 
-    fn desktop_content(&mut self, ui: &mut egui::Ui) {
-        match self.selected_tab {
-            AppTab::Device => self.device_tab(ui),
-            AppTab::Status => {
-                self.status_tab(ui);
-            }
-        }
-    }
-
     fn device_tab(&mut self, ui: &mut egui::Ui) {
-        ui.columns(2, |columns| {
-            columns[0].vertical(|ui| {
-                self.device_card(ui);
-                ui.add_space(12.0);
-                self.mode_card(ui);
+        self.device_card(ui);
+        ui.add_space(8.0);
+        self.mode_card(ui);
+        ui.add_space(8.0);
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.collapsing("声音增强", |ui| {
+                self.auxiliary_toggles_row(ui);
             });
-
-            columns[1].vertical(|ui| {
+            ui.separator();
+            ui.collapsing("Windows 录音设置", |ui| {
                 self.sound_settings_card(ui);
-                ui.add_space(12.0);
-                self.level_card(ui);
             });
         });
     }
 
     fn status_tab(&mut self, ui: &mut egui::Ui) {
-        ui.columns(2, |columns| {
-            columns[0].vertical(|ui| {
-                self.level_card(ui);
-                ui.add_space(12.0);
-                self.processing_card(ui);
-            });
-
-            columns[1].vertical(|ui| {
-                self.buffer_card(ui);
-                ui.add_space(12.0);
-                self.status_card(ui);
-                ui.add_space(12.0);
-                self.update_card(ui);
-            });
-        });
+        self.status_card(ui);
+        self.level_card(ui);
+        ui.collapsing("音频处理详情", |ui| self.processing_card(ui));
+        ui.collapsing("缓冲与延迟", |ui| self.buffer_card(ui));
+        self.update_card(ui);
+        ui.small(build_info_label(BuildInfo::current()));
     }
 
     fn tab_bar(&mut self, ui: &mut egui::Ui) {
@@ -920,6 +919,7 @@ impl ClearLineApp {
             .inner_margin(egui::Margin::same(4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    let tab_width = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
                     for tab in AppTab::ALL {
                         let selected = self.selected_tab == tab;
                         let button = egui::Button::new(
@@ -935,7 +935,7 @@ impl ClearLineApp {
                         })
                         .stroke(Stroke::NONE)
                         .corner_radius(15)
-                        .min_size(Vec2::new(116.0, 34.0));
+                        .min_size(Vec2::new(tab_width, 34.0));
 
                         if ui.add(button).clicked() {
                             self.selected_tab = tab;
@@ -947,27 +947,27 @@ impl ClearLineApp {
 
     fn header(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("ClearLine")
-                        .size(28.0)
-                        .strong()
-                        .color(ios_text()),
-                );
-                ui.add_space(1.0);
-                ui.label(
-                    RichText::new("本地实时麦克风降噪")
-                        .size(14.0)
-                        .color(ios_secondary_text()),
-                );
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(build_info_label(BuildInfo::current()))
-                        .size(12.0)
-                        .color(ios_secondary_text()),
-                );
-            });
-
+            ui.label(
+                RichText::new("ClearLine")
+                    .size(26.0)
+                    .strong()
+                    .color(ios_text()),
+            );
+            let state = self.pipeline.state();
+            let (label, color) = match state {
+                PipelineState::Error(_) => ("运行异常".to_owned(), Color32::from_rgb(176, 55, 38)),
+                PipelineState::Running => {
+                    (pipeline_state_label(state), Color32::from_rgb(13, 116, 91))
+                }
+                _ => (pipeline_state_label(state), ios_secondary_text()),
+            };
+            if ui
+                .link(RichText::new(label).color(color))
+                .on_hover_text("查看状态")
+                .clicked()
+            {
+                self.selected_tab = AppTab::Status;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 self.noise_suppression_toggle(ui);
             });
@@ -977,13 +977,14 @@ impl ClearLineApp {
     fn device_card(&mut self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            section_title(ui, "输入麦克风", "选择需要降噪的真实录音设备");
+            section_title(ui, "麦克风", "");
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
                 let devices = self.devices.clone();
                 egui::ComboBox::from_id_salt("input-device-selector")
                     .width(ui.available_width() - 92.0)
+                    .truncate()
                     .selected_text(self.selected_device_label())
                     .show_ui(ui, |ui| {
                         for device in devices {
@@ -1009,20 +1010,22 @@ impl ClearLineApp {
                     self.apply_runtime_change_if_running();
                 }
             });
+            ui.add_space(6.0);
+            ios_progress_bar(ui, self.input_level);
+            let hint = if self.selected_device_id.is_none() {
+                "请连接麦克风后刷新"
+            } else if self.selected_output_device_id.is_none() {
+                "未找到 VB-CABLE，请安装后刷新"
+            } else {
+                "语音软件中请选择 CABLE Output"
+            };
+            ui.label(RichText::new(hint).size(13.0).color(ios_secondary_text()));
         });
     }
 
     fn sound_settings_card(&mut self, ui: &mut egui::Ui) {
-        card_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            section_title(ui, "Windows 录音设备", "语音软件请选择 CABLE Output");
-            ui.add_space(8.0);
-            self.enforce_vb_cable_default_toggle(ui);
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(10.0);
-            self.default_recording_device_prompt(ui);
-        });
+        self.enforce_vb_cable_default_toggle(ui);
+        self.default_recording_device_prompt(ui);
     }
 
     fn enforce_vb_cable_default_toggle(&mut self, ui: &mut egui::Ui) {
@@ -1036,10 +1039,14 @@ impl ClearLineApp {
                 let button = egui::Button::new(
                     RichText::new(enforce_vb_cable_default_config_label(effective_selected))
                         .size(14.0)
-                        .color(if effective_selected { Color32::WHITE } else { ios_text() }),
+                        .color(if effective_selected {
+                            Color32::WHITE
+                        } else {
+                            ios_text()
+                        }),
                 )
                 .fill(if effective_selected {
-                    Color32::from_rgb(52, 199, 89)
+                    Color32::from_rgb(13, 116, 91)
                 } else {
                     ios_control_fill()
                 })
@@ -1086,12 +1093,14 @@ impl ClearLineApp {
 
     fn mode_card(&mut self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
-            let is_running = self.pipeline.state().is_running();
             ui.set_min_width(ui.available_width());
             section_title(ui, "降噪强度", mode_card_subtitle());
             ui.add_space(10.0);
 
             ui.horizontal(|ui| {
+                let width = ui.available_width() + ui.spacing().item_spacing.x;
+                let button_width =
+                    width / SuppressionStrength::ALL.len() as f32 - ui.spacing().item_spacing.x;
                 for strength in SuppressionStrength::ALL {
                     let selected = self.suppression_strength == strength;
                     let button = egui::Button::new(
@@ -1106,7 +1115,7 @@ impl ClearLineApp {
                     })
                     .stroke(Stroke::NONE)
                     .corner_radius(18)
-                    .min_size(Vec2::new(82.0, 34.0));
+                    .min_size(Vec2::new(button_width, 38.0));
 
                     if ui.add(button).clicked() {
                         self.suppression_strength = strength;
@@ -1115,9 +1124,6 @@ impl ClearLineApp {
                     }
                 }
             });
-
-            ui.add_space(12.0);
-            self.auxiliary_toggles_row(ui, is_running);
         });
     }
 
@@ -1129,7 +1135,7 @@ impl ClearLineApp {
                 .color(if selected { Color32::WHITE } else { ios_text() }),
         )
         .fill(if selected {
-            Color32::from_rgb(52, 199, 89)
+            Color32::from_rgb(13, 116, 91)
         } else {
             ios_control_fill()
         })
@@ -1142,8 +1148,7 @@ impl ClearLineApp {
         }
     }
 
-    fn auxiliary_toggles_row(&mut self, ui: &mut egui::Ui, is_running: bool) {
-        let _ = is_running;
+    fn auxiliary_toggles_row(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             {
                 let selected = self.wind_noise_reduction_enabled;
@@ -1153,7 +1158,7 @@ impl ClearLineApp {
                         .color(if selected { Color32::WHITE } else { ios_text() }),
                 )
                 .fill(if selected {
-                    Color32::from_rgb(52, 199, 89)
+                    Color32::from_rgb(13, 116, 91)
                 } else {
                     ios_control_fill()
                 })
@@ -1179,7 +1184,7 @@ impl ClearLineApp {
                         .color(if selected { Color32::WHITE } else { ios_text() }),
                 )
                 .fill(if selected {
-                    Color32::from_rgb(52, 199, 89)
+                    Color32::from_rgb(13, 116, 91)
                 } else {
                     ios_control_fill()
                 })
@@ -1205,7 +1210,7 @@ impl ClearLineApp {
                         .color(if selected { Color32::WHITE } else { ios_text() }),
                 )
                 .fill(if selected {
-                    Color32::from_rgb(52, 199, 89)
+                    Color32::from_rgb(13, 116, 91)
                 } else {
                     ios_control_fill()
                 })
@@ -1223,7 +1228,7 @@ impl ClearLineApp {
     fn level_card(&self, ui: &mut egui::Ui) {
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            section_title(ui, "输入电平", "音频流接入后这里会显示实时电平");
+            section_title(ui, "输入电平", "");
             ui.add_space(10.0);
 
             ios_progress_bar(ui, self.input_level);
@@ -2155,8 +2160,57 @@ fn pipeline_state_label(state: &PipelineState) -> String {
     }
 }
 
+fn paint_audio_background(painter: &egui::Painter, bounds: egui::Rect, level: f32) {
+    use std::f32::consts::{PI, TAU};
+
+    let margin = (bounds.width() - CONTENT_WIDTH) * 0.5;
+    if margin < 48.0 {
+        return;
+    }
+
+    let amplitude = bounds.height().min(780.0) * (0.10 + 0.09 * level.sqrt());
+    for (direction, tint, phase) in [
+        (-1.0, Color32::from_rgb(38, 120, 245), 0.0),
+        (1.0, Color32::from_rgb(0, 169, 158), 1.8),
+    ] {
+        let edge = bounds.center().x + direction * bounds.width() * 0.5;
+        let center = egui::pos2(edge, bounds.center().y + direction * bounds.height() * 0.08);
+        let radius = Vec2::new(margin * 1.2, bounds.height() * 0.68);
+        let mut glow = egui::Mesh::default();
+        glow.colored_vertex(center, tint.gamma_multiply(0.21));
+        for index in 0..=48 {
+            let angle = TAU * index as f32 / 48.0;
+            glow.colored_vertex(center + Vec2::angled(angle) * radius, Color32::TRANSPARENT);
+            if index > 0 {
+                glow.add_triangle(0, index, index + 1);
+            }
+        }
+        painter.add(glow);
+
+        // Bring the traces together before they reach the controls.
+        for trace in -6..=6 {
+            let offset = trace as f32 / 6.0;
+            let points = (0..=96)
+                .map(|sample| {
+                    let t = sample as f32 / 96.0;
+                    let envelope = (PI * t).sin().powi(2);
+                    let wave = (TAU * 1.45 * t + phase + offset * 1.3).sin();
+                    let y = amplitude * envelope * (wave + offset * 0.55);
+                    center + Vec2::new(-direction * (margin - 18.0) * t, y)
+                })
+                .collect();
+            let stroke = if trace == 0 {
+                Stroke::new(2.0, tint.gamma_multiply(0.75))
+            } else {
+                Stroke::new(1.0, tint.gamma_multiply(0.32))
+            };
+            painter.add(egui::Shape::line(points, stroke));
+        }
+    }
+}
+
 fn ios_background() -> Color32 {
-    Color32::from_rgb(242, 242, 247)
+    Color32::from_rgb(242, 245, 249)
 }
 
 fn ios_card() -> Color32 {
@@ -2164,7 +2218,7 @@ fn ios_card() -> Color32 {
 }
 
 fn ios_control_fill() -> Color32 {
-    Color32::from_rgb(242, 242, 247)
+    Color32::from_rgb(242, 245, 249)
 }
 
 fn ios_separator() -> Color32 {
@@ -2180,7 +2234,7 @@ fn ios_secondary_text() -> Color32 {
 }
 
 fn ios_blue() -> Color32 {
-    Color32::from_rgb(0, 122, 255)
+    Color32::from_rgb(32, 89, 184)
 }
 
 #[cfg(test)]

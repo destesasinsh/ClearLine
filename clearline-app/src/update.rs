@@ -13,7 +13,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 pub const UPDATE_MANIFEST_URL: &str =
-    "https://github.com/denghaoxuan991876906/ClearLine/releases/latest/download/update.json";
+    "https://github.com/destesasinsh/ClearLine/releases/latest/download/update.json";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct UpdateManifest {
