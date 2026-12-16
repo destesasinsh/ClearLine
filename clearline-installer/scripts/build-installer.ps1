@@ -93,18 +93,18 @@ try {
 }
 
 Assert-File $BackendExe
+$AppCargoText = Get-Content -LiteralPath (Join-Path $RepoRoot "clearline-app\Cargo.toml") -Raw
+$VersionMatch = [regex]::Match($AppCargoText, '(?m)^version\s*=\s*"([^"]+)"')
+if (-not $VersionMatch.Success) { throw "Unable to read clearline-app version" }
+$Version = $VersionMatch.Groups[1].Value
 $MakeNsis = Resolve-MakeNsis
 Write-Host "makensis: $MakeNsis"
-& $MakeNsis /V2 "/DBACKEND_EXE=$BackendExe" "/DOUTPUT_EXE=$OutputSetupExe" "/DAPP_ICON=$AppIcon" $NsisScript
+& $MakeNsis /V2 "/DAPP_VERSION=$Version" "/DBACKEND_EXE=$BackendExe" "/DOUTPUT_EXE=$OutputSetupExe" "/DAPP_ICON=$AppIcon" $NsisScript
 if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit code $LASTEXITCODE" }
 Assert-File $OutputSetupExe
 & $ArtifactVerifier -InstallerPath $OutputSetupExe
 if ($LASTEXITCODE -ne 0) { throw "Installer artifact verification failed with exit code $LASTEXITCODE" }
 
-$AppCargoText = Get-Content -LiteralPath (Join-Path $RepoRoot "clearline-app\Cargo.toml") -Raw
-$VersionMatch = [regex]::Match($AppCargoText, '(?m)^version\s*=\s*"([^"]+)"')
-if (-not $VersionMatch.Success) { throw "Unable to read clearline-app version" }
-$Version = $VersionMatch.Groups[1].Value
 $InstallerItem = Get-Item -LiteralPath $OutputSetupExe
 $InstallerHash = (Get-FileHash -LiteralPath $OutputSetupExe -Algorithm SHA256).Hash
 $UpdateManifest = [ordered]@{

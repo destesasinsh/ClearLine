@@ -24,10 +24,10 @@ BrandingText "ClearLine"
 Icon "${APP_ICON}"
 ShowInstDetails show
 
-VIProductVersion "0.1.0.0"
+VIProductVersion "${APP_VERSION}.0"
 VIAddVersionKey /LANG=2052 "ProductName" "ClearLine"
 VIAddVersionKey /LANG=2052 "FileDescription" "ClearLine Installer"
-VIAddVersionKey /LANG=2052 "FileVersion" "0.1.0"
+VIAddVersionKey /LANG=2052 "FileVersion" "${APP_VERSION}"
 VIAddVersionKey /LANG=2052 "LegalCopyright" "ClearLine contributors"
 
 !define MUI_ABORTWARNING
